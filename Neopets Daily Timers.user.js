@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.10
+// @version      3.11
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -1283,7 +1283,7 @@
     // guessing at item names for this one turned up nothing but 404s.
     stocks: "games/game_stocks.gif",
     questlog: "items/toy_hannah_action.gif",
-    faeriequest: "items/mall_fortcookie_4.gif",
+    faeriequest: "items/toy_faerie_princess.gif",
     training: "items/codestone3.gif",
     ninjatraining: "items/codestone12.gif",
     academy: "items/dubloon2.gif",
