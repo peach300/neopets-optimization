@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.5
+// @version      3.6
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -274,8 +274,11 @@
   //       else and it is the only source that can also un-finish a row. A
   //       string in place of true means finished, in the row's own words,
   //       which is how Faerie Quests says "no Fortune Cookie active" rather
-  //       than claiming you did something. It may also keep its own notes
-  //       between visits, as the Quest Log does: see "the Quest Log's day".
+  //       than claiming you did something. {why, until} means the same and
+  //       adds how long to hold it for, in milliseconds, where the page says
+  //       the thing is shut but not for long - the Wishing Well between
+  //       rounds. It may also keep its own notes between visits, as the Quest
+  //       Log does: see "the Quest Log's day".
   //   counter(): read the day's allowance off the page as {used, total}, the
   //       site's own figure rather than a tally kept here. hideCount keeps
   //       that figure out of the clock column, leaving the row to read Ready
@@ -1012,11 +1015,12 @@
       // has been used at all is the thing worth knowing.
       type: "daily",
       on: true,
-      note: "One errand a twelve-hour window (the well allows seven wishes, 21 NP each). It grants and wipes its slate at about 8am and 8pm NST, which is when this row comes back.",
+      note: "One errand a twelve-hour window (the well allows seven wishes, 21 NP each). It grants and wipes its slate a little after 8am and 8pm NST, which is when this row comes back \u2014 how little is learned from the well's own page, since that hour drifts later all the time.",
       // Not midnight, like every other daily here: the well's day is the
-      // twelve hours to its next grant. See msUntilWellGrant.
+      // twelve hours to its next grant. See msUntilWellGrant, which is also
+      // where the drift this row teaches itself lives.
       resetsIn: msUntilWellGrant,
-      resetsAt: "the next grant, about 8am or 8pm NST",
+      resetsAt: "the next grant, a little after 8am or 8pm NST",
       spanWords: "this window",
       settled() {
         // The well's own figure, read as a yes or no rather than as a tally.
@@ -1034,9 +1038,37 @@
         // count, so the only visit this cannot read is the one a wish lands
         // on, and that page is not where you find out how the window is
         // going: the next look at the well is, and it says so.
-        const m = (document.body?.textContent || "").match(/Wish\s*Count:\s*(\d+)/i);
+        const said = document.body?.textContent || "";
+
+        // The well between rounds: "Wishes are being collected for the next
+        // round. Check back soon!" There is no count on this page and nothing
+        // to do on it, and the next round is minutes away - so the row is
+        // held shut for a minute and says why, rather than being marked off
+        // until tonight or left sitting on Ready through a door that is shut.
+        //
+        // This is also the better of the two things the well tells us about
+        // the drift: the grant has not finished at this moment, whatever the
+        // clock here thought. A minute of headroom on top, because the
+        // reading is "not yet" rather than "now", and a minute is the
+        // interval the row is about to wait anyway.
+        if (WELL_COLLECTING_RE.test(said)) {
+          const past = minsPastWellGrantHour();
+          if (past !== null) wellDriftAtLeast(Math.ceil(past) + 1);
+          return { why: "wishes are being collected", until: WELL_COLLECTING_HOLD_MS };
+        }
+
+        const m = said.match(/Wish\s*Count:\s*(\d+)/i);
         if (!m) return null;
-        return Number(m[1]) > 0;
+        if (Number(m[1]) > 0) return true;
+
+        // A wiped slate on a visit this row was still holding shut. The grant
+        // has already happened, so the pad is further past the hour than it
+        // needs to be and comes down to here. It can only read this while the
+        // row's own mark is still running, which is to say only when the row
+        // was late - see msUntilWellGrant.
+        const past = minsPastWellGrantHour();
+        if (past !== null && liveTimer("wishingwell")) wellDriftAtMost(Math.floor(past));
+        return false;
       },
     },
 
@@ -1337,7 +1369,7 @@
   // us to add its shortest cooldown to the clock. Same store and the same
   // source ranking as markDone - only the end time is a reading rather than
   // an assumption.
-  function markUntil(id, endTime, src = "page") {
+  function markUntil(id, endTime, src = "page", why = "") {
     if (!BY_ID.get(id)) return;
     const states = readStates();
     const prev = states[id];
@@ -1350,8 +1382,13 @@
       if (prev.src === src && Math.abs(prev.endTime - endTime) < 5000) return;
     }
     states[id] = { endTime, src };
+    // The row's own account of why, as markDone takes: a hold the page asked
+    // for says so on the row rather than printing a bare countdown.
+    if (why) states[id].why = why;
     writeStates(states);
-    console.info(`${TAG} ${id}: ${formatShort(endTime - Date.now())} left, read from the page`);
+    console.info(
+      `${TAG} ${id}: ${formatShort(endTime - Date.now())} left, read from the page${why ? ` (${why})` : ""}`,
+    );
   }
 
   // The activity prints its own tally, so the count is a reading rather than
@@ -1496,27 +1533,91 @@
   // like every other allowance here, and not to twelve hours after your first
   // wish either.
   //
-  // The slack is for the drift. That 8:00 was read in February 2026 and moves
-  // a few seconds later every day, so the hour it names is early by however
-  // much has accumulated since - at a few seconds a day and the better part of
-  // a year gone, a good deal more than the quarter of an hour this used to
-  // allow. The row came back before the well had wiped anything, which is the
-  // row saying there is something to do when there is not.
+  // The hour itself drifts. That 8:00 was read in February 2026 and moves a
+  // few seconds later every day, so by now the grant lands some way past the
+  // hour, and nobody publishes by how much.
   //
-  // Forty-five minutes, which is what the Wishing Well script in this same
-  // folder has always held its own count for. The two numbers were different
-  // on the grounds that being early there spends 22 NP on a refusal while here
-  // it only draws a row; what that missed is that a row is read instead of
-  // going to look, so an early row costs a trip to the well rather than
-  // nothing. Being late costs less than that in both places: the well prints
-  // "Wish Count: 0" the moment you open it, and this row reads that and goes
-  // ready on the spot.
+  // This was a fixed pad on the hour, first a quarter of an hour and then
+  // three quarters, and both were wrong in the way a fixed pad is always
+  // wrong: too small and the row says there is something to do before the
+  // well has wiped anything, too large and it holds a finished window shut
+  // for the better part of an hour, every window, for ever. The pad can only
+  // be the drift by accident, and the drift keeps moving.
+  //
+  // So the row learns it instead, from the well's own page, in both
+  // directions:
+  //
+  //   - "Wishes are being collected for the next round" is the well saying
+  //     the grant has not finished at this moment. Whatever this row thought,
+  //     the drift is at least this far past the hour - see wellDriftAtLeast,
+  //     called from the row's settled() with a minute of headroom.
+  //   - A wiped slate - "Wish Count: 0" on a visit while this row was still
+  //     holding the window shut - is the well saying the grant has already
+  //     finished. The drift is at most this far past the hour, so the pad
+  //     comes back down. By construction this can only fire while the row's
+  //     own mark is still running, which is exactly the case where the row
+  //     was late.
+  //
+  // One observation of either kind puts the row within a minute of the truth
+  // and it stays there, since the drift moves by seconds a day. What is
+  // stored is a number of minutes past the nominal hour, nothing else.
   const WELL_GRANT_HOURS = [8, 20];
-  const WELL_GRANT_SLACK = 45 * 60_000;
+  const WELL_DRIFT_KEY = "np_timers_welldrift";
+  // Where it starts, and the least it can ever be: two minutes, so a fresh
+  // install is a minute or two early at worst rather than a quarter of an
+  // hour.
+  const WELL_DRIFT_FLOOR_MINS = 2;
+  // And the most. A reading further past the hour than this is not the grant
+  // running late, it is something else on the page entirely, and is ignored
+  // rather than stored - which also keeps a stuck value from pushing the row
+  // into the middle of the next window.
+  const WELL_DRIFT_CAP_MINS = 120;
+  // The well's own words between rounds, and how long to hold the row for
+  // when it says them. A minute because that is the scale of the thing - the
+  // round opens when the collecting finishes - and because a hold that is too
+  // short only costs another look at a page that is already open.
+  const WELL_COLLECTING_RE = /wishes\s+are\s+being\s+collected/i;
+  const WELL_COLLECTING_HOLD_MS = 60_000;
+
+  function wellDriftMins() {
+    const held = readJSON(WELL_DRIFT_KEY, null);
+    const mins = held && Number.isFinite(held.mins) ? held.mins : 0;
+    return Math.min(WELL_DRIFT_CAP_MINS, Math.max(WELL_DRIFT_FLOOR_MINS, mins));
+  }
+
+  function setWellDrift(mins, why) {
+    const was = wellDriftMins();
+    const now = Math.min(WELL_DRIFT_CAP_MINS, Math.max(WELL_DRIFT_FLOOR_MINS, mins));
+    if (now === was) return;
+    writeJSON(WELL_DRIFT_KEY, { mins: now, at: Date.now() });
+    console.info(`${TAG} wishingwell: grant drift ${was} → ${now} min past the hour (${why})`);
+  }
+
+  function wellDriftAtLeast(mins) {
+    if (mins > wellDriftMins()) setWellDrift(mins, "the well was still collecting");
+  }
+
+  function wellDriftAtMost(mins) {
+    if (mins < wellDriftMins()) setWellDrift(mins, "the well had already granted");
+  }
+
+  // How far past the last grant hour it is now, in minutes, or null if the
+  // last one is further back than a reading could belong to. Used to turn
+  // "the page says this now" into "the drift is this".
+  function minsPastWellGrantHour() {
+    const secs = nstSecondsIntoDay();
+    let best = null;
+    for (const h of WELL_GRANT_HOURS) {
+      const mins = (secs - h * 3600) / 60;
+      if (mins < 0 || mins > WELL_DRIFT_CAP_MINS) continue;
+      if (best === null || mins < best) best = mins;
+    }
+    return best;
+  }
 
   function msUntilWellGrant() {
     const secs = nstSecondsIntoDay();
-    const marks = WELL_GRANT_HOURS.map((h) => h * 3600 + WELL_GRANT_SLACK / 1000);
+    const marks = WELL_GRANT_HOURS.map((h) => h * 3600 + wellDriftMins() * 60);
     for (const mark of marks) if (secs < mark) return (mark - secs) * 1000;
     return (86400 - secs + marks[0]) * 1000;
   }
@@ -2261,6 +2362,23 @@
     const read = () => {
       const got = t.settled();
       const held = liveTimer(t.id);
+      // A third answer: finished, in the row's own words, and look again in
+      // `until` rather than at the next reset. The Wishing Well's grant is
+      // the case - "wishes are being collected" means the window is shut and
+      // the next one is minutes away, which is neither "done until tonight"
+      // nor "ready".
+      //
+      // Re-armed only once the hold is nearly out, rather than on every read:
+      // the page says the same thing five seconds later, and a hold pushed
+      // forward every five seconds would write the store twelve times a
+      // minute for as long as the well is open.
+      if (got && typeof got === "object" && got.until) {
+        if (held && (held.why || "") === (got.why || "") && held.endTime > Date.now() + 20_000) {
+          return;
+        }
+        markUntil(t.id, Date.now() + got.until, "settled", got.why || "");
+        return;
+      }
       if (got === true || typeof got === "string") {
         // A string is a yes that brought its own words for the row.
         const why = typeof got === "string" ? got : "";
