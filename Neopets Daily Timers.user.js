@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.7
+// @version      3.8
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -280,6 +280,9 @@
   //       the thing is shut but not for long - the Wishing Well between
   //       rounds. It may also keep its own notes between visits, as the Quest
   //       Log does: see "the Quest Log's day".
+  //   onPage(): run once on a page this row matches, before anything is
+  //       read. For a row that has to listen for something rather than read
+  //       it - the Stock Market, whose count is in the form you submit.
   //   counter(): read the day's allowance off the page as {used, total}, the
   //       site's own figure rather than a tally kept here. hideCount keeps
   //       that figure out of the clock column, leaving the row to read Ready
@@ -806,13 +809,12 @@
     // Here the number is the whole point: a thousand is the thing you are
     // walking towards, and "600/1,000" is the answer to whether to go back.
     //
-    // The tally is this script's own, which is the part worth being careful
-    // about. The market does not print how many shares you have bought today
-    // anywhere this script can read, so it is counted from the one place the
-    // figure appears: the line the site gives you after a purchase. See
-    // addStockBuy for what that means when it goes wrong - it under-counts,
-    // which leaves the row open, rather than over-counting and closing a row
-    // on a cap you have not reached.
+    // The tally is this script's own, and the part worth being careful
+    // about: nothing on the site says how many of the day's thousand are
+    // gone. It is taken from the buy form as you submit it and then checked
+    // against the Premium bar's holdings figure on the page you land on -
+    // see the day's shares, below, for why a submitted form is not yet a
+    // purchase.
     {
       id: "stocks",
       name: "Stock Market",
@@ -825,9 +827,15 @@
       type: "allowance",
       uses: STOCK_DAY_SHARES,
       on: true,
-      note: "1,000 shares a day, which is the market's own cap \u2014 selling is not capped. The row adds up what each purchase tells you it bought and stands down at a thousand.",
+      note: "1,000 shares a day, which is the market's own cap \u2014 selling is not capped. The row counts what you ask the buy form for, confirms it against the holdings figure in the Premium bar, and stands down at a thousand.",
+      // Both halves of the count run here: settle first, so a purchase made
+      // on the last page is in the figure this page reports, and then watch,
+      // in case this is the buy page.
+      onPage() {
+        settleStockBuy();
+        watchStockBuy();
+      },
       counter() {
-        addStockBuy();
         return { used: stocksToday(), total: STOCK_DAY_SHARES };
       },
     },
@@ -2270,51 +2278,112 @@
 
   // ------------------------------------------------------- the day's shares
   //
-  // The Stock Market's cap is a thousand shares a day, and the market does
-  // not print how many of them are gone. What it does print is a line after
-  // each purchase saying what that purchase was, so the row adds those up
-  // and keeps the total against the NST date.
+  // The Stock Market's cap is a thousand shares a day, and nowhere on the
+  // site says how many of them are gone. This row keeps that count, and the
+  // first version of it was wrong: it read the page for a line saying what
+  // you had just bought. There is no such page. Buying posts the form and
+  // lands you on your portfolio, which says what you hold and nothing about
+  // what you just did.
   //
-  // Two things this is careful about, both erring the same way:
+  // So the count is taken in two steps, from two different things the site
+  // does tell us:
   //
-  //   - Counted once per page load. A confirmation is a page, and re-reading
-  //     the same page every five seconds must not add the same shares again.
-  //     The cost is that a second purchase made without a page load in
-  //     between is missed, which leaves the row open on a cap you have
-  //     reached - the direction that sends you to the market to find out,
-  //     rather than the one that tells you not to bother.
-  //   - Not read on the portfolio, which lists what you hold and could
-  //     easily carry the same words about a purchase made days ago.
+  //   1. The form you submit. It carries the number in `amount_shares`, read
+  //      off a capture-phase submit listener, which is what you asked for
+  //      exactly as you asked for it.
+  //   2. What you hold. The Premium bar at the foot of every page prints
+  //      your total share count, so the number from step 1 is held as
+  //      pending, and on the next page the holdings are compared with what
+  //      they were when you pressed the button. Grown by what you asked for,
+  //      and the purchase happened; unchanged, and it did not - too little
+  //      NP, a stock under 15 NP a share, a cap already reached - and
+  //      nothing is counted.
   //
-  // The wording below is the usual one and has not been captured from a real
-  // confirmation; if the row never moves, that is the first thing to check.
-  const STOCK_BOUGHT_RE = /you\s+(?:have\s+)?(?:just\s+)?(?:purchased|bought)\s+([\d,]+)\s+shares?/i;
+  // The second step is what keeps the row honest, because a submitted form
+  // is a request and not a purchase, and counting requests would close the
+  // row on a cap that is still open. Without the Premium bar there is no
+  // holdings figure to compare, and the purchase is taken at its word.
+  // How long a pending purchase is worth reconciling. Past this it is thrown
+  // away unread: a holdings figure half an hour later has other things in it.
+  const STOCK_PENDING_MS = 15 * 60 * 1000;
 
-  let stockBuyCounted = false;
-
-  function stocksToday() {
-    const held = readJSON(STOCKS_KEY, null);
-    if (!held || held.date !== nstDateKey()) return 0;
-    return Number(held.shares) || 0;
-  }
-
-  function addStockBuy() {
-    if (stockBuyCounted) return;
-    if (/type=portfolio/i.test(location.search)) return;
-    const said = document.body?.textContent || "";
-    const m = said.match(STOCK_BOUGHT_RE);
-    if (!m) return;
-    const got = Number(m[1].replace(/,/g, ""));
-    // Nothing above the cap is a purchase; it is some other number that
-    // happened to be next to the word.
-    if (!Number.isFinite(got) || got <= 0 || got > STOCK_DAY_SHARES) return;
-    stockBuyCounted = true;
+  function readStocks() {
     const today = nstDateKey();
     const held = readJSON(STOCKS_KEY, null);
-    const base = held && held.date === today ? Number(held.shares) || 0 : 0;
-    const shares = Math.min(STOCK_DAY_SHARES, base + got);
-    writeJSON(STOCKS_KEY, { date: today, shares });
-    console.info(`${TAG} stocks: ${got} shares bought, ${shares}/${STOCK_DAY_SHARES} today`);
+    if (!held || held.date !== today) return { date: today, shares: 0, pending: null };
+    return { date: today, shares: Number(held.shares) || 0, pending: held.pending || null };
+  }
+
+  function stocksToday() {
+    return readStocks().shares;
+  }
+
+  // The Premium footer's "Stock Totals" table: Holdings Qty, first cell of
+  // the last row. Returns null where there is no bar to read - a non-Premium
+  // account, or a page that does not draw it - which is a different thing
+  // from holding nothing, and is why this tests for a digit rather than
+  // taking Number("") as zero.
+  function stockHoldings() {
+    const cell = document.querySelector("#stock_div table.stock-table tr:last-child td");
+    const said = cell?.textContent || "";
+    if (!/\d/.test(said)) return null;
+    return Number(said.replace(/[^\d]/g, ""));
+  }
+
+  let stockWatching = false;
+
+  function watchStockBuy() {
+    if (stockWatching) return;
+    stockWatching = true;
+    // Capture phase, like the generic submit watcher: a handler on the form
+    // itself could be removed or stopped by the page's own code.
+    document.addEventListener(
+      "submit",
+      (ev) => {
+        const form = ev.target;
+        if (!form || form.nodeName !== "FORM") return;
+        if (!/process_stockmarket\.phtml/i.test(form.getAttribute("action") || "")) return;
+        // The same form address handles dumping and selling. Only buying
+        // counts against the day.
+        const kind = form.querySelector('[name="type"]')?.value || "";
+        if (kind.toLowerCase() !== "buy") return;
+        const want = Number((form.querySelector('[name="amount_shares"]')?.value || "").replace(/[^\d]/g, ""));
+        if (!Number.isFinite(want) || want <= 0 || want > STOCK_DAY_SHARES) return;
+        const now = readStocks();
+        now.pending = { shares: want, before: stockHoldings(), at: Date.now() };
+        writeJSON(STOCKS_KEY, now);
+        console.info(`${TAG} stocks: ${want} shares asked for, waiting to see them land`);
+      },
+      true,
+    );
+  }
+
+  function settleStockBuy() {
+    const now = readStocks();
+    const pending = now.pending;
+    if (!pending) return;
+    if (Date.now() - pending.at > STOCK_PENDING_MS) {
+      now.pending = null;
+      writeJSON(STOCKS_KEY, now);
+      return;
+    }
+    const after = stockHoldings();
+    const before = Number.isFinite(pending.before) ? pending.before : null;
+    // Min, not the delta on its own: a purchase of 300 that lands beside a
+    // sale of 100 leaves the holdings up by 200, and the day's cap counts
+    // what you bought. Capped at what was asked for, floored at nothing.
+    const got =
+      after === null || before === null
+        ? pending.shares
+        : Math.max(0, Math.min(pending.shares, after - before));
+    now.pending = null;
+    if (got > 0) {
+      now.shares = Math.min(STOCK_DAY_SHARES, now.shares + got);
+      console.info(`${TAG} stocks: ${got} shares bought, ${now.shares}/${STOCK_DAY_SHARES} today`);
+    } else {
+      console.info(`${TAG} stocks: the ${pending.shares} shares did not land; nothing counted`);
+    }
+    writeJSON(STOCKS_KEY, now);
   }
 
   // What has been seen today, per tab, kept against the NST date so it is
@@ -2366,6 +2435,12 @@
   // in watchForAction.
   function watchForVisit(t) {
     if (t.type === "window" && !t.cooldownMins) return;
+    // A row with business of its own on its own page, before any reading is
+    // done: a listener for something the readers below cannot express. The
+    // Stock Market needs one, because the only place the number of shares
+    // you bought appears is the form you submit - the page you land on
+    // afterwards is your portfolio, which says nothing about it.
+    if (t.onPage) t.onPage();
     if (readCountdown(t)) return;
     if (readCounter(t)) return;
     if (readSettled(t)) return;
