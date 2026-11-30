@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.8
+// @version      3.9
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -286,7 +286,8 @@
   //   counter(): read the day's allowance off the page as {used, total}, the
   //       site's own figure rather than a tally kept here. hideCount keeps
   //       that figure out of the clock column, leaving the row to read Ready
-  //       until it reaches the total.
+  //       until it reaches the total, and countWords says where the figure
+  //       came from for rows where "read from the page" is not it.
   //   resetsIn / resetsAt / spanWords / everyWords: an allowance that does not
   //       run on the NST day. Only the Wishing Well does not: its seven wishes
   //       run to the next grant rather than to midnight, so it brings its own
@@ -823,14 +824,28 @@
       // written against; the process page is listed as well so the line is
       // read wherever the confirmation ends up.
       paths: ["/process_stockmarket.phtml"],
-      href: "/stockmarket.phtml?type=buy",
+      // The bargain list rather than the buy form: the first question of a
+      // stock market day is what is cheap enough to be worth buying, and
+      // that page answers it and links on to the form with the ticker
+      // already filled in. Going straight to the form asks you for a ticker
+      // you have not chosen yet.
+      href: "/stockmarket.phtml?type=list&bargain=true",
       type: "allowance",
       uses: STOCK_DAY_SHARES,
       on: true,
-      note: "1,000 shares a day, which is the market's own cap \u2014 selling is not capped. The row counts what you ask the buy form for, confirms it against the holdings figure in the Premium bar, and stands down at a thousand.",
+      // No running tally on the row. The thousand is a cap, and the only
+      // moment it matters is the one where it is reached: "600/1000" in the
+      // clock column reads like a countdown to something, and the figure is
+      // not a number you act on - you buy what you were going to buy and
+      // the cap stops you. So the row says Ready until the day's shares are
+      // gone, with the count in the tooltip for when you want it, the same
+      // way the Battledome's drops are kept.
+      hideCount: true,
+      note: "1,000 shares a day, which is the market's own cap \u2014 selling is not capped. Ready until they are gone: the row counts what you ask the buy form for, confirms it against the holdings figure in the Premium bar, and keeps the running figure in this tooltip rather than on the clock. The row links to the bargain list.",
       // Both halves of the count run here: settle first, so a purchase made
       // on the last page is in the figure this page reports, and then watch,
       // in case this is the buy page.
+      countWords: "counted off the buy form",
       onPage() {
         settleStockBuy();
         watchStockBuy();
@@ -1923,7 +1938,7 @@
           // it on the clock; timeText falls through to "Ready".
           text: t.hideCount ? undefined : `${live.count}/${live.total}`,
           label: `${live.count} of ${spanOf(t)}'s ${live.total} taken`
-            + " \u2014 read from the page",
+            + ` \u2014 ${t.countWords || "read from the page"}`,
           kind: "allowance",
         };
       }
