@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.6
+// @version      3.7
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -212,6 +212,7 @@
   // because that entry is deleted whenever the row goes back to Ready and
   // what the other tab said has to outlive that.
   const QUESTLOG_KEY = "np_timers_questlog";
+  const STOCKS_KEY = "np_timers_stocks";
   const TAG = "[Neo Timers]";
 
   // Only the top document draws the panel. The @match is the whole site, and
@@ -301,6 +302,13 @@
 
   const MIN = 1;
   const HOUR = 60;
+
+  // The Stock Market's daily cap. Up here with the units rather than down
+  // with the tally that uses it, because the row's `uses` is read as the
+  // registry is built and a const declared further down the file does not
+  // exist yet at that moment - which is an error at load, and takes the
+  // whole script with it.
+  const STOCK_DAY_SHARES = 1000;
   const DAY = 24 * HOUR;
 
   const TRACKERS = [
@@ -789,6 +797,41 @@
     { id: "caverns", name: "Faerie Caverns", path: "/faerieland/caverns/", type: "daily", note: "Up to twice a day." },
     { id: "bank", name: "Bank Interest", path: "/bank.phtml", type: "daily", on: true },
 
+    // The market's day is a cap rather than a go: a thousand shares bought,
+    // however many purchases that takes and whatever they are in. Selling is
+    // not capped at all, so nothing about selling belongs in this row.
+    //
+    // An allowance, then, and one with its tally shown - unlike the
+    // Battledome's, which is hidden because nothing there is rationed by it.
+    // Here the number is the whole point: a thousand is the thing you are
+    // walking towards, and "600/1,000" is the answer to whether to go back.
+    //
+    // The tally is this script's own, which is the part worth being careful
+    // about. The market does not print how many shares you have bought today
+    // anywhere this script can read, so it is counted from the one place the
+    // figure appears: the line the site gives you after a purchase. See
+    // addStockBuy for what that means when it goes wrong - it under-counts,
+    // which leaves the row open, rather than over-counting and closing a row
+    // on a cap you have not reached.
+    {
+      id: "stocks",
+      name: "Stock Market",
+      path: "/stockmarket.phtml",
+      // Buying lands back on the market's own address in the layout this was
+      // written against; the process page is listed as well so the line is
+      // read wherever the confirmation ends up.
+      paths: ["/process_stockmarket.phtml"],
+      href: "/stockmarket.phtml?type=buy",
+      type: "allowance",
+      uses: STOCK_DAY_SHARES,
+      on: true,
+      note: "1,000 shares a day, which is the market's own cap \u2014 selling is not capped. The row adds up what each purchase tells you it bought and stands down at a thousand.",
+      counter() {
+        addStockBuy();
+        return { used: stocksToday(), total: STOCK_DAY_SHARES };
+      },
+    },
+
     // The Quest Log is not a daily you do once; it is five quests, a bonus, a
     // streak and a second tabful of NeoPass quests, and it is finished when
     // every reward on both tabs has been claimed. A click or an AJAX call
@@ -1140,7 +1183,7 @@
   // later update - keep their registry place at the end rather than jumping
   // to the top, and a dragged order in the settings beats this entirely.
   const DEFAULT_ORDER = [
-    "bank", "questlog", "faeriequest", "dome", "trudy", "grundo", "fishing",
+    "bank", "stocks", "questlog", "faeriequest", "dome", "trudy", "grundo", "fishing",
     "anchor",
     "foodclub", "applebobbing", "shrine", "council", "desertedtomb", "shopofoffers",
     "caverns", "lostinthedark", "forgottenshore", "fruitmachine", "jelly",
@@ -1213,6 +1256,11 @@
     grundo: "items/plu_TDMBGPOP_replica.gif",
     caverns: "items/bg_faerie_caverns.gif",
     bank: "items/ltoo_scorch_bank.gif",
+    // No stock market art on images.neopets.com answered to any of the names
+    // it might have, so this is the nearest thing that does resolve. A row
+    // whose icon 404s simply has no icon (see iconFor), which is tidier than
+    // a broken square but duller than being right.
+    stocks: "items/boo_moneytree.gif",
     questlog: "items/toy_hannah_action.gif",
     faeriequest: "items/mall_fortcookie_4.gif",
     training: "items/codestone3.gif",
@@ -2218,6 +2266,55 @@
       if (!card.classList.contains("ql-quest-claimed")) left += 1;
     }
     return left === 0;
+  }
+
+  // ------------------------------------------------------- the day's shares
+  //
+  // The Stock Market's cap is a thousand shares a day, and the market does
+  // not print how many of them are gone. What it does print is a line after
+  // each purchase saying what that purchase was, so the row adds those up
+  // and keeps the total against the NST date.
+  //
+  // Two things this is careful about, both erring the same way:
+  //
+  //   - Counted once per page load. A confirmation is a page, and re-reading
+  //     the same page every five seconds must not add the same shares again.
+  //     The cost is that a second purchase made without a page load in
+  //     between is missed, which leaves the row open on a cap you have
+  //     reached - the direction that sends you to the market to find out,
+  //     rather than the one that tells you not to bother.
+  //   - Not read on the portfolio, which lists what you hold and could
+  //     easily carry the same words about a purchase made days ago.
+  //
+  // The wording below is the usual one and has not been captured from a real
+  // confirmation; if the row never moves, that is the first thing to check.
+  const STOCK_BOUGHT_RE = /you\s+(?:have\s+)?(?:just\s+)?(?:purchased|bought)\s+([\d,]+)\s+shares?/i;
+
+  let stockBuyCounted = false;
+
+  function stocksToday() {
+    const held = readJSON(STOCKS_KEY, null);
+    if (!held || held.date !== nstDateKey()) return 0;
+    return Number(held.shares) || 0;
+  }
+
+  function addStockBuy() {
+    if (stockBuyCounted) return;
+    if (/type=portfolio/i.test(location.search)) return;
+    const said = document.body?.textContent || "";
+    const m = said.match(STOCK_BOUGHT_RE);
+    if (!m) return;
+    const got = Number(m[1].replace(/,/g, ""));
+    // Nothing above the cap is a purchase; it is some other number that
+    // happened to be next to the word.
+    if (!Number.isFinite(got) || got <= 0 || got > STOCK_DAY_SHARES) return;
+    stockBuyCounted = true;
+    const today = nstDateKey();
+    const held = readJSON(STOCKS_KEY, null);
+    const base = held && held.date === today ? Number(held.shares) || 0 : 0;
+    const shares = Math.min(STOCK_DAY_SHARES, base + got);
+    writeJSON(STOCKS_KEY, { date: today, shares });
+    console.info(`${TAG} stocks: ${got} shares bought, ${shares}/${STOCK_DAY_SHARES} today`);
   }
 
   // What has been seen today, per tab, kept against the NST date so it is
