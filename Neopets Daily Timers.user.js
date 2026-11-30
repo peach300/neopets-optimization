@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.9
+// @version      3.10
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -1279,11 +1279,9 @@
     grundo: "items/plu_TDMBGPOP_replica.gif",
     caverns: "items/bg_faerie_caverns.gif",
     bank: "items/ltoo_scorch_bank.gif",
-    // No stock market art on images.neopets.com answered to any of the names
-    // it might have, so this is the nearest thing that does resolve. A row
-    // whose icon 404s simply has no icon (see iconFor), which is tidier than
-    // a broken square but duller than being right.
-    stocks: "items/boo_moneytree.gif",
+    // The game-page art rather than an item: games/, not items/, which is why
+    // guessing at item names for this one turned up nothing but 404s.
+    stocks: "games/game_stocks.gif",
     questlog: "items/toy_hannah_action.gif",
     faeriequest: "items/mall_fortcookie_4.gif",
     training: "items/codestone3.gif",
