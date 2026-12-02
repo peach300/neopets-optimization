@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.15
+// @version      3.16
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -1371,8 +1371,7 @@
     grundo: "items/plu_TDMBGPOP_replica.gif",
     caverns: "items/bg_faerie_caverns.gif",
     bank: "items/ltoo_scorch_bank.gif",
-    // A candle lantern, which is one of the five things hidden in the forest.
-    hauntedwoodshunt: "items/spooky_lantern.gif",
+    hauntedwoodshunt: "items/spookyfoo_putridpumpkin.gif",
     // The game-page art rather than an item: games/, not items/, which is why
     // guessing at item names for this one turned up nothing but 404s.
     stocks: "games/game_stocks.gif",
