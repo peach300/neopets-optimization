@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.13
+// @version      3.14
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -624,37 +624,49 @@
     },
     { id: "applebobbing", name: "Apple Bobbing", path: "/halloween/applebobbing.phtml", type: "daily" },
 
-    // The newest thing on this list and the least documented. The hunt
-    // arrived with the Varwolf release in November 2025; SunnyNeo's dailies
-    // list is where the address below comes from, and neither it nor Jellyneo
-    // says a word about when the hunt resets. Midnight NST is an assumption,
-    // taken because every other Haunted Woods daily here runs on it - if it
-    // turns out to be a rolling day from your own play, this row wants
-    // `type: "interval"` with 24 hours instead, and nothing else.
+    // The newest thing on this list, from the Varwolf release in November
+    // 2025, and the only row here written twice: the first attempt took it
+    // for an activity with nothing to read and left it to the click
+    // watchers. The page disproves that twice over. The hunt is a <canvas>
+    // with the clickable objects drawn on it as transparent overlays, so a
+    // click on one is neither a button nor a link and no click watcher would
+    // ever see it; and the click does not call anything either, it navigates
+    // - window.open(overlay.url, "_self"), landing back on this same page
+    // with ?spot=N&key=... - so there is no request to catch. A row written
+    // on either of those guesses would simply never have fired.
     //
-    // Five objects are hidden in a drawing of the forest and you click them,
-    // and there is nothing on the page to read about it: no result page, no
-    // handler address worth claiming, no printed tally. So this row is left
-    // to the ordinary chain - the page's own AJAX call for the click you
-    // made, which is how most of H5 answers a click like this one, and
-    // failing that a click on a control that looks like one. Both are
-    // overruled by anything better (see SOURCE_RANK), and both are honest
-    // about which was used in the panel.
+    // What the page does have is its own account of where the day stands, in
+    // the plainest words any daily here uses:
     //
-    // SunnyNeo has it as two plays a day, with an ad to be watched for the
-    // second unless you have Premium. The row is the errand rather than a
-    // tally of two, on the Wishing Well's argument: a count nobody is going
-    // to act on is noise in the clock column. Neopets' own help pages say
-    // more about the limit, and could not be read from here - the site
-    // answers anything that is not a browser with a 403 - so that wording is
-    // still worth checking against the live page.
+    //     You've already collected everything to be found today. Come back
+    //     tomorrow; the creatures that wander these woods will surely return
+    //     with more spoils...
+    //
+    // "Come back tomorrow" is also the answer to when it resets, which
+    // nobody publishes: it is a day, and midnight NST like every other
+    // Haunted Woods daily here. So the row is read rather than counted -
+    // which takes care of the ad as well. A play watched for is a play, and
+    // on that page the sentence above is simply not there any more.
     {
       id: "hauntedwoodshunt",
       name: "Haunted Woods Hunt",
       path: "/halloween/haunted_woods_hunt.phtml",
       type: "daily",
       on: true,
-      note: "Five objects hidden in a drawing of the forest, clicked for prizes. There is a second play for an ad, or with Premium, but the row is the errand rather than the tally. Marked off by a click on the hunt page, since the page prints no result worth reading \u2014 and the reset is taken to be midnight NST, which is not something anybody publishes.",
+      note: "Objects hidden in a drawing of the forest, clicked for prizes. Read off the hunt's own page rather than counted: it says when you have collected everything to be found today, and says to come back tomorrow, which is midnight NST. Watching an ad buys another play, and the row follows that too \u2014 the page stops saying it.",
+      settled() {
+        // The page's own words first, anchored on "collected everything":
+        // the sentence around it is atmosphere, and atmosphere gets
+        // rewritten.
+        const said = document.body?.textContent || "";
+        if (HUNT_DONE_RE.test(said)) return "everything today has been found";
+        // Otherwise the drawing is still there to be searched, so the day is
+        // not spent. Keyed on the canvas rather than on the absence of that
+        // sentence alone, so a page that failed to render - or some other
+        // page under this path - says nothing rather than saying Ready.
+        if (document.querySelector("#hunt-canvas")) return false;
+        return null;
+      },
     },
     { id: "anchor", name: "Anchor Management", path: "/pirates/anchormanagement.phtml", type: "daily" },
 
@@ -1686,6 +1698,13 @@
   // One observation of either kind puts the row within a minute of the truth
   // and it stays there, since the drift moves by seconds a day. What is
   // stored is a number of minutes past the nominal hour, nothing else.
+  // The Haunted Woods Hunt's own sentence for a day that is spent, cut down
+  // to the part of it that is a statement rather than atmosphere. The whole
+  // line is "You've already collected everything to be found today. Come back
+  // tomorrow; the creatures that wander these woods will surely return with
+  // more spoils..."
+  const HUNT_DONE_RE = /collected\s+everything\s+to\s+be\s+found\s+today/i;
+
   const WELL_GRANT_HOURS = [8, 20];
   const WELL_DRIFT_KEY = "np_timers_welldrift";
   // Where it starts, before the well has been seen once. Fifteen minutes, and
