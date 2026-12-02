@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.12
+// @version      3.13
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -623,6 +623,39 @@
       on: true,
     },
     { id: "applebobbing", name: "Apple Bobbing", path: "/halloween/applebobbing.phtml", type: "daily" },
+
+    // The newest thing on this list and the least documented. The hunt
+    // arrived with the Varwolf release in November 2025; SunnyNeo's dailies
+    // list is where the address below comes from, and neither it nor Jellyneo
+    // says a word about when the hunt resets. Midnight NST is an assumption,
+    // taken because every other Haunted Woods daily here runs on it - if it
+    // turns out to be a rolling day from your own play, this row wants
+    // `type: "interval"` with 24 hours instead, and nothing else.
+    //
+    // Five objects are hidden in a drawing of the forest and you click them,
+    // and there is nothing on the page to read about it: no result page, no
+    // handler address worth claiming, no printed tally. So this row is left
+    // to the ordinary chain - the page's own AJAX call for the click you
+    // made, which is how most of H5 answers a click like this one, and
+    // failing that a click on a control that looks like one. Both are
+    // overruled by anything better (see SOURCE_RANK), and both are honest
+    // about which was used in the panel.
+    //
+    // SunnyNeo has it as two plays a day, with an ad to be watched for the
+    // second unless you have Premium. The row is the errand rather than a
+    // tally of two, on the Wishing Well's argument: a count nobody is going
+    // to act on is noise in the clock column. Neopets' own help pages say
+    // more about the limit, and could not be read from here - the site
+    // answers anything that is not a browser with a 403 - so that wording is
+    // still worth checking against the live page.
+    {
+      id: "hauntedwoodshunt",
+      name: "Haunted Woods Hunt",
+      path: "/halloween/haunted_woods_hunt.phtml",
+      type: "daily",
+      on: true,
+      note: "Five objects hidden in a drawing of the forest, clicked for prizes. There is a second play for an ad, or with Premium, but the row is the errand rather than the tally. Marked off by a click on the hunt page, since the page prints no result worth reading \u2014 and the reset is taken to be midnight NST, which is not something anybody publishes.",
+    },
     { id: "anchor", name: "Anchor Management", path: "/pirates/anchormanagement.phtml", type: "daily" },
 
     // Ten bets a round, and the round is not the day: Jellyneo's guide has the
@@ -1224,7 +1257,7 @@
     "anchor",
     "foodclub", "applebobbing", "shrine", "council", "desertedtomb", "shopofoffers",
     "caverns", "lostinthedark", "forgottenshore", "fruitmachine", "jelly",
-    "omelette", "gravedanger", "tombola", "springs", "neggcave", "wiseking",
+    "omelette", "gravedanger", "hauntedwoodshunt", "tombola", "springs", "neggcave", "wiseking",
     "grumpyking", "lottery", "marrow", "dicearoo", "slots", "kikopop",
     "expellibox", "strength", "buriedtreasure", "cocoshy", "bagatelle",
     "wishingwell", "lab", "petpetlab", "training", "ninjatraining",
@@ -1293,6 +1326,8 @@
     grundo: "items/plu_TDMBGPOP_replica.gif",
     caverns: "items/bg_faerie_caverns.gif",
     bank: "items/ltoo_scorch_bank.gif",
+    // A candle lantern, which is one of the five things hidden in the forest.
+    hauntedwoodshunt: "items/spooky_lantern.gif",
     // The game-page art rather than an item: games/, not items/, which is why
     // guessing at item names for this one turned up nothing but 404s.
     stocks: "games/game_stocks.gif",
