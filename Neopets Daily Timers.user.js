@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.14
+// @version      3.15
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -507,7 +507,14 @@
     // whose wait is a day either way.
     //
     // So: twenty-four, the figure SunnyNeo describes the countdown as, and
-    // the top of the range the guides agree on.
+    // the top of the range the guides agree on. Which was too far the other
+    // way in use - the Vortex had the pets back well before the row said so,
+    // often enough that the row was the thing making you late. Eighteen is
+    // the middle of the published range, and the one place in it that is not
+    // an argument about which end to believe: a row that is wrong is wrong by
+    // a few hours either way instead of twelve, and an early try costs
+    // nothing but the page's own "Maybe you should be more patient", which is
+    // read below.
     //
     // `refused` is what the page says when you fish before your pet is ready
     // - the catch comes up empty with "Maybe you should be more patient" -
@@ -519,12 +526,12 @@
       name: "Ye Olde Fishing Vortex",
       path: "/water/fishing.phtml",
       type: "interval",
-      mins: 24 * HOUR,
+      mins: 18 * HOUR,
       on: true,
-      note: "Per pet, counted from that pet's last catch \u2014 a day, give or take. The wait is random and sometimes much shorter, so the Vortex may well have you back before this row says so.",
+      note: "Per pet, counted from that pet's last catch \u2014 the guides put the wait anywhere between twelve hours and a day, and this is the middle of that. The wait is random, so the Vortex may have you back before this row says so, and may not.",
       // The settings list would otherwise call this "every 24 hours", which
       // is a cadence this activity does not have.
-      cadenceWords: "about a day, from that pet's last catch",
+      cadenceWords: "12 to 24 hours, from that pet's last catch",
       refused: /more patient/i,
     },
     {
@@ -707,8 +714,36 @@
         const form = document.getElementById("fc-bet-form");
         const placed = Number(form?.getAttribute("data-bets-placed"));
         if (form && Number.isFinite(placed)) {
-          if (placed <= 0) return false;
-          return `${placed} bet${placed === 1 ? "" : "s"} in for this round`;
+          if (placed > 0) {
+            fcSawBets(placed);
+            return `${placed} bet${placed === 1 ? "" : "s"} in for this round`;
+          }
+          // A zero. Two very different things print one, and telling them
+          // apart is what this row got wrong: placing bets one after another
+          // made it go done, Ready, done, Ready down the list.
+          //
+          // The round turning over prints a zero, and that is the reading
+          // this row is here for. So does the form in the middle of being
+          // rebuilt, which foodclub.js does over AJAX around every bet, and
+          // for that moment the attribute is a zero that means nothing at
+          // all. Seen as a new round, it wiped the mark the bet before it had
+          // just set, and the next re-stamp set it again.
+          //
+          // A round cannot turn over seconds after you placed a bet: betting
+          // shuts at about 1:45pm NST and the next round opens at 2:15pm at
+          // the earliest, half an hour of eating later. So a zero arriving
+          // hard on the heels of a count is the page talking to itself, and
+          // is not an answer. Ten minutes is comfortably inside that gap and
+          // far outside the second or two the rebuild takes.
+          //
+          // The guard lapses rather than latching: a zero that is still a
+          // zero ten minutes later gets through, so the worst it can cost is
+          // ten minutes of a stale "done" on a page left open across the
+          // turnover. A reload says the right thing immediately, since
+          // nothing stamps a zero.
+          const sawAt = fcLastSawBets();
+          if (sawAt && Date.now() - sawAt < FC_ZERO_GUARD_MS) return null;
+          return false;
         }
         // Any other tab, where there is no form to read. #fc-app carries
         // data-bets-on, and a zero means the pirates are eating: there is
@@ -1126,12 +1161,12 @@
       // has been used at all is the thing worth knowing.
       type: "daily",
       on: true,
-      note: "One errand a twelve-hour window (the well allows seven wishes, 21 NP each). It grants and wipes its slate a little after 8am and 8pm NST, which is when this row comes back \u2014 how little is learned from the well's own page, since that hour drifts later all the time. The reset itself is \"Wish Count: 0\" on that page, so the clock here leans a few minutes late and the page corrects it.",
+      note: "One errand a twelve-hour window (the well allows seven wishes, 21 NP each). \"Wish Count: 0\" on the well's page is the reset, and the only thing this row treats as one: a zero seen there starts the twelve hours, and the row comes back when they are up. No NST hour is assumed \u2014 the grant drifts, and the page says when it has happened.",
       // Not midnight, like every other daily here: the well's day is the
-      // twelve hours to its next grant. See msUntilWellGrant, which is also
-      // where the drift this row teaches itself lives.
+      // twelve hours from the last grant it was seen to make. See
+      // wellWindowEnd.
       resetsIn: msUntilWellGrant,
-      resetsAt: "the next grant, a little after 8am or 8pm NST",
+      resetsAt: "twelve hours from the last grant this row saw",
       spanWords: "this window",
       settled() {
         // The well's own figure, read as a yes or no rather than as a tally.
@@ -1157,14 +1192,10 @@
         // held shut for a minute and says why, rather than being marked off
         // until tonight or left sitting on Ready through a door that is shut.
         //
-        // This is also the better of the two things the well tells us about
-        // the drift: the grant has not finished at this moment, whatever the
-        // clock here thought. A minute of headroom on top, because the
-        // reading is "not yet" rather than "now", and a minute is the
-        // interval the row is about to wait anyway.
+        // The base is deliberately not touched here. Collecting means the
+        // grant has not finished, so there is no window to start yet; the
+        // zero that follows it is what dates the new one.
         if (WELL_COLLECTING_RE.test(said)) {
-          const past = minsPastWellGrantHour();
-          if (past !== null) wellDriftAtLeast(Math.ceil(past) + 1);
           return { why: "wishes are being collected", until: WELL_COLLECTING_HOLD_MS };
         }
 
@@ -1172,26 +1203,28 @@
         if (!m) return null;
         if (Number(m[1]) > 0) return true;
 
-        // Zero. This is the reset, and it is the only thing that is: not the
-        // clock, which is a guess, and not a wish of your own going through,
-        // which says nothing about the window turning over. The well wipes
-        // its slate at the grant, so a zero here means the new window is
-        // open, whatever this row was saying a moment ago - hence the clear
-        // below, which readSettled applies to a row it was still holding.
+        // Zero: a wiped slate. This is the reset, and it is the only thing
+        // that is - not the clock, which has no hours of its own, and not a
+        // wish of yours going through, which says nothing about the window
+        // turning over. So the row clears, which readSettled does for a row
+        // it was still holding.
         //
-        // And on a visit this row was still holding shut, the zero dates the
-        // grant as well: it has already happened, so the pad is further past
-        // the hour than it needs to be and comes down to here. A minute of
-        // headroom on the way down, because the pad wants to sit just after
-        // the grant rather than exactly on it - a pad equal to the grant
-        // minute is early as soon as the grant slips a few seconds, which is
-        // what it does every day.
+        // It also dates the window, but only where it is news. A zero found
+        // on a visit the row was still holding shut is the grant itself:
+        // something was used, and now nothing is, so the grant happened
+        // between the two readings and the window starts here. A zero on a
+        // row that was already Ready says nothing new - you simply have not
+        // wished yet - and re-phasing on it would walk the window later and
+        // later with every idle visit, which is the bug the old pad had in
+        // another costume.
         //
-        // This can only read while the row's own mark is still running, which
-        // is to say only when the row was late - see msUntilWellGrant.
-        const past = minsPastWellGrantHour();
-        if (past !== null && liveTimer("wishingwell")) {
-          wellDriftAtMost(Math.floor(past) + 1);
+        // The one exception is a store with no base at all, where any real
+        // reading beats none: a fresh install takes its phase from the first
+        // zero it sees and corrects it at the first grant it watches happen.
+        if (liveTimer("wishingwell")) {
+          setWellBase(Date.now(), "the well had granted since the last look");
+        } else if (!wellBaseAt()) {
+          setWellBase(Date.now(), "first reading on this install");
         }
         return false;
       },
@@ -1655,49 +1688,30 @@
     return (86400 - nstSecondsIntoDay()) * 1000;
   }
 
-  // The Wishing Well's two grant times. Jellyneo: wishes are granted twice a
-  // day, twelve hours apart, at around 8:00 AM and 8:00 PM NST — the well's
-  // own page claiming four times a day is wrong — and as they are granted
-  // every ungranted wish from the previous twelve hours is wiped and the well
-  // starts clean. So the seven run to the next of those hours: not to midnight
-  // like every other allowance here, and not to twelve hours after your first
-  // wish either.
+  // The Wishing Well's twelve-hour window, phased off the one thing the well
+  // states outright.
   //
-  // The hour itself drifts. That 8:00 was read in February 2026 and moves a
-  // few seconds later every day, so by now the grant lands some way past the
-  // hour, and nobody publishes by how much.
+  // Jellyneo has the grants twelve hours apart, at around 8:00 AM and 8:00 PM
+  // NST - the well's own page claiming four times a day is wrong - and as
+  // they are granted every ungranted wish from the previous twelve hours is
+  // wiped and the well starts clean.
   //
-  // This was a fixed pad on the hour, first a quarter of an hour and then
-  // three quarters, and both were wrong in the way a fixed pad is always
-  // wrong: too small and the row says there is something to do before the
-  // well has wiped anything, too large and it holds a finished window shut
-  // for the better part of an hour, every window, for ever. The pad can only
-  // be the drift by accident, and the drift keeps moving.
+  // Those two hours used to be in here as constants, which was the whole
+  // trouble: the 8:00 was read in February 2026 and drifts a few seconds
+  // later every day, so the row needed a pad on top, and a pad is wrong in
+  // both directions by turns. A fixed quarter of an hour was early. Three
+  // quarters was late. A pad learned from the page converged on the drift and
+  // then had to keep converging, for ever, on a number nobody publishes.
   //
-  // So the row learns it instead, from the well's own page, in both
-  // directions:
+  // None of it was necessary, because the well says when it has granted:
+  // "Wish Count: 0" is a wiped slate, and a wiped slate is the grant. So the
+  // clock here keeps no hours of its own. It keeps the moment a zero was seen
+  // and counts twelve hours from there, in twelve-hour steps - see
+  // wellWindowEnd. One sighting gives the phase and the period does the rest,
+  // and every later sighting re-phases it, so the row tracks the drift
+  // exactly instead of estimating it.
   //
-  //   - "Wishes are being collected for the next round" is the well saying
-  //     the grant has not finished at this moment. Whatever this row thought,
-  //     the drift is at least this far past the hour - see wellDriftAtLeast,
-  //     called from the row's settled() with a minute of headroom.
-  //   - A wiped slate - "Wish Count: 0" on a visit while this row was still
-  //     holding the window shut - is the well saying the grant has already
-  //     finished. The drift is at most this far past the hour, so the pad
-  //     comes back down (plus a minute, so it sits just after the grant and
-  //     not on it). By construction this can only fire while the row's own
-  //     mark is still running, which is exactly the case where the row was
-  //     late.
-  //
-  // The zero is also the reset itself, and the only thing here that is. The
-  // clock only decides how long the row goes on saying "not yet", and since
-  // the page undoes a wrong "not yet" the moment you read it, while a wrong
-  // "Ready" sends you to a shut door, the pad starts on the late side - see
-  // WELL_DRIFT_START_MINS.
-  //
-  // One observation of either kind puts the row within a minute of the truth
-  // and it stays there, since the drift moves by seconds a day. What is
-  // stored is a number of minutes past the nominal hour, nothing else.
+  // What is stored is a single timestamp. Nothing else, and no NST hour.
   // The Haunted Woods Hunt's own sentence for a day that is spent, cut down
   // to the part of it that is a statement rather than atmosphere. The whole
   // line is "You've already collected everything to be found today. Come back
@@ -1705,30 +1719,29 @@
   // more spoils..."
   const HUNT_DONE_RE = /collected\s+everything\s+to\s+be\s+found\s+today/i;
 
-  const WELL_GRANT_HOURS = [8, 20];
-  const WELL_DRIFT_KEY = "np_timers_welldrift";
-  // Where it starts, before the well has been seen once. Fifteen minutes, and
-  // deliberately more than the grant usually takes, because the two ways of
-  // being wrong here do not cost the same thing:
-  //
-  //   - Early is a wasted trip. The row says Ready, the door is shut, and
-  //     "Check back soon!" is all you get.
-  //   - Late is one look at a page that corrects the row the moment you read
-  //     it, since a wiped slate IS the reset — see the row's settled().
-  //
-  // So the clock leans late and lets the page do the rest. This started at
-  // two minutes, which made a fresh install early at every grant until it had
-  // caught the well mid-collection, and catching that is luck.
-  const WELL_DRIFT_START_MINS = 15;
-  // The least a *learned* value can ever be. A reading can bring the pad down
-  // below the starting fifteen, but not to nothing: a grant that landed on the
-  // hour today lands a few seconds after it tomorrow.
-  const WELL_DRIFT_FLOOR_MINS = 2;
-  // And the most. A reading further past the hour than this is not the grant
-  // running late, it is something else on the page entirely, and is ignored
-  // rather than stored - which also keeps a stuck value from pushing the row
-  // into the middle of the next window.
-  const WELL_DRIFT_CAP_MINS = 120;
+  // When the Food Club bet form last showed bets placed, so that a zero
+  // printed moments later can be recognised as the page rebuilding its own
+  // form rather than as a new round. See the row's settled().
+  const FC_SEEN_KEY = "np_timers_fcseen";
+  const FC_ZERO_GUARD_MS = 10 * 60 * 1000;
+
+  function fcLastSawBets() {
+    const held = readJSON(FC_SEEN_KEY, null);
+    const at = held && Number.isFinite(held.at) ? held.at : 0;
+    return at > 0 && at <= Date.now() ? at : 0;
+  }
+
+  function fcSawBets(placed) {
+    // Written on every reading, which is every few seconds while the bet page
+    // is open: the guard is "how long since bets were last on this form", and
+    // a stale stamp would let a rebuild through.
+    writeJSON(FC_SEEN_KEY, { at: Date.now(), placed });
+  }
+
+  const WELL_WINDOW_MS = 12 * HOUR * 60 * 1000;
+  // When a zero was last seen on the well's page: the phase of the window,
+  // and the only thing this row stores about the clock.
+  const WELL_BASE_KEY = "np_timers_wellbase";
   // The well's own words between rounds, and how long to hold the row for
   // when it says them. A minute because that is the scale of the thing - the
   // round opens when the collecting finishes - and because a hold that is too
@@ -1736,59 +1749,37 @@
   const WELL_COLLECTING_RE = /wishes\s+are\s+being\s+collected/i;
   const WELL_COLLECTING_HOLD_MS = 60_000;
 
-  function wellDriftMins() {
-    const held = readJSON(WELL_DRIFT_KEY, null);
-    if (!held || !Number.isFinite(held.mins)) return WELL_DRIFT_START_MINS;
-    return Math.min(WELL_DRIFT_CAP_MINS, Math.max(WELL_DRIFT_FLOOR_MINS, held.mins));
+  function wellBaseAt() {
+    const held = readJSON(WELL_BASE_KEY, null);
+    const at = held && Number.isFinite(held.at) ? held.at : 0;
+    // A base from the future, or from before this script existed, is a store
+    // that has been edited or a clock that has been moved. Ignore it rather
+    // than counting twelve-hour steps from it.
+    return at > 0 && at <= Date.now() ? at : 0;
   }
 
-  function setWellDrift(mins, why) {
-    const was = wellDriftMins();
-    const now = Math.min(WELL_DRIFT_CAP_MINS, Math.max(WELL_DRIFT_FLOOR_MINS, mins));
-    if (now === was) return;
-    writeJSON(WELL_DRIFT_KEY, { mins: now, at: Date.now() });
-    console.info(`${TAG} wishingwell: grant drift ${was} → ${now} min past the hour (${why})`);
+  // A grant has been seen. Called with the moment the zero was read, which is
+  // the start of a window, and only from the places that know a grant has
+  // actually happened - see the row's settled().
+  function setWellBase(at, why) {
+    writeJSON(WELL_BASE_KEY, { at });
+    console.info(`${TAG} wishingwell: window starts now (${why})`);
   }
 
-  function wellDriftAtLeast(mins) {
-    if (mins > wellDriftMins()) setWellDrift(mins, "the well was still collecting");
+  // The end of the window we are in, counted from the base in whole steps.
+  // With no base at all - a fresh install that has not seen the page - a
+  // window's length from now, which is the most honest guess available and is
+  // corrected by the first zero.
+  function wellWindowEnd() {
+    const base = wellBaseAt();
+    if (!base) return Date.now() + WELL_WINDOW_MS;
+    const now = Date.now();
+    const steps = Math.floor((now - base) / WELL_WINDOW_MS) + 1;
+    return base + steps * WELL_WINDOW_MS;
   }
 
-  function wellDriftAtMost(mins) {
-    if (mins < wellDriftMins()) setWellDrift(mins, "the well had already granted");
-  }
-
-  // How far past the last grant hour it is now, in minutes, or null if the
-  // last one is further back than a reading could belong to. Used to turn
-  // "the page says this now" into "the drift is this".
-  function minsPastWellGrantHour() {
-    const secs = nstSecondsIntoDay();
-    let best = null;
-    for (const h of WELL_GRANT_HOURS) {
-      const mins = (secs - h * 3600) / 60;
-      if (mins < 0 || mins > WELL_DRIFT_CAP_MINS) continue;
-      if (best === null || mins < best) best = mins;
-    }
-    return best;
-  }
-
-  // Which grant is next, by the nominal hour, and then the pad on top. The
-  // order matters and this had it the other way round: comparing against
-  // hour-plus-pad reads 8:05 with a fifteen-minute pad as "the morning grant
-  // has not happened yet", so a wish made just after a grant was given a
-  // reset ten minutes away instead of twelve hours. It mattered little at a
-  // two-minute pad and a great deal at fifteen.
-  //
-  // Both directions of being wrong here end the same way: the next look at
-  // the well prints its count, and a zero resets the row whatever the clock
-  // said - see the row's settled().
   function msUntilWellGrant() {
-    const secs = nstSecondsIntoDay();
-    const pad = wellDriftMins() * 60;
-    for (const h of WELL_GRANT_HOURS) {
-      if (secs < h * 3600) return (h * 3600 + pad - secs) * 1000;
-    }
-    return (86400 - secs + WELL_GRANT_HOURS[0] * 3600 + pad) * 1000;
+    return Math.max(0, wellWindowEnd() - Date.now());
   }
 
   // A row's own day, and the words for it: three defaults in one place, so

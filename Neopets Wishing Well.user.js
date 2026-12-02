@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Wishing Well
 // @namespace    local-advisor-fork
-// @version      1.3
+// @version      1.4
 // @description  Wishes at the Wishing Well for you, naming an item the well has actually granted lately, up to the seven a twelve-hour window allows. It submits the well's own form and spends 22 NP a wish; SUBMIT_WISHES false fills the form and leaves the click to you.
 // @author       Austin Ryder
 // @contributor  Auto-Wisher by @dogwithglasses (Greasy Fork 532440, MIT); this is a restyled fork
@@ -49,22 +49,31 @@
 //
 // WHEN THE WINDOW ENDS
 //
-// Not twelve hours after your first wish. That is what this script used to
-// count, and it is why the panel could sit on Done through a window that had
-// already rolled over. Jellyneo's Wishing Well page: wishes are granted twice
-// a day, twelve hours apart, at around 8:00 AM and 8:00 PM NST — the well's
-// own page claiming four times a day is wrong — and the moment they are
-// granted every ungranted wish from the previous twelve hours is wiped and the
-// well starts from a clean slate. So the boundary is on the clock and not on
-// you: a wish made at 7:55am NST belongs to a window with five minutes left in
-// it, not to one running until 7:55pm.
+// Not twelve hours after your first wish. That is what this script counted
+// first, and it is why the panel could sit on Done through a window that had
+// already rolled over: the boundary belongs to the well, not to you, so a
+// wish made five minutes before a grant belongs to a window with five minutes
+// left in it.
 //
-// The 8:00 is approximate twice over — Jellyneo read it in February 2026 and
-// says it drifts a few seconds later every day — so the local count is held
-// past the hour by GRANT_GRACE_MS before the window is called over. Being late
-// costs nothing: the panel says Done a little longer, and the well's own page
-// overrules it with "Wish Count: 0" the moment it is opened. Being early would
-// send an eighth wish into a window that is still running.
+// Nor twelve hours after 8:00 AM or 8:00 PM NST, which is what it counted
+// next. Jellyneo has the grants twelve hours apart at around those two hours
+// — the well's own page claiming four times a day is wrong — but it read
+// that 8:00 in February 2026 and says it drifts a few seconds later every
+// day, so the hours had to be padded, and a pad is wrong in one direction or
+// the other for ever. This script's was three quarters of an hour of grace,
+// which is to say three quarters of an hour of being deliberately late.
+//
+// So neither. The well states the thing itself: "Wish Count: 0" is a wiped
+// slate, and a wiped slate is the grant. The window is twelve hours from the
+// moment a zero was seen on that page, in twelve-hour steps from there — one
+// sighting gives the phase, the period does the rest, and the next grant this
+// script watches happen re-phases it. No hour of the clock is assumed
+// anywhere, and the drift takes care of itself.
+//
+// A zero is only taken as a grant where it is news — found on a page after
+// this script believed the window was in use. A zero while the count is
+// already zero means you have not wished yet, and re-phasing on it would
+// walk the window later with every idle visit.
 //
 // A wish costs 22 NP. The well's minimum is 21; the extra Neopoint is the
 // original's, and it is kept because the rounder number is easier to spot in a
@@ -122,12 +131,10 @@
   // the site allows; 21 NP is its minimum donation, and 22 is what this script
   // sends (see the header). A bigger number here would buy refusals.
   const MAX_WISHES = 7;
-  // The two NST hours the well grants on, and how long past one of them the
-  // local count is held before the window is treated as over. The hour itself
-  // is approximate and drifting (see the header), so the margin is wide, and
-  // wide in the one direction that is free to be wrong in.
-  const GRANT_HOURS = [8, 20];
-  const GRANT_GRACE_MS = 45 * 60 * 1000;
+  // How long a window runs. The well's own figure, and the only clock fact
+  // this script keeps: when one started is read off the page rather than
+  // assumed (see the header, and windowEndFrom below).
+  const WINDOW_MS = 12 * 60 * 60 * 1000;
   const DONATION = 22;
   // The wish box's own maxlength. An item name longer than this is sent
   // truncated by the browser anyway, so it is truncated here too rather than
@@ -157,6 +164,7 @@
     running: false,
     count: 0,          // wishes this script believes you have made this window
     windowEnd: 0,      // ms, when the window this count belongs to rolls over
+    base: 0,           // ms, when a wiped slate was last seen on the well
   };
 
   function load() {
@@ -185,30 +193,20 @@
 
   // ------------------------------------------------------------- the counting
 
-  // NST is US Pacific, so the grant hours are read off that clock and not off
-  // whichever one the browser is sitting in.
-  function nstSecondsIntoDay(when = new Date()) {
-    const fmt = new Intl.DateTimeFormat("en-US", {
-      timeZone: "America/Los_Angeles",
-      hour12: false,
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-    const got = {};
-    for (const p of fmt.formatToParts(when)) got[p.type] = p.value;
-    return (Number(got.hour) % 24) * 3600 + Number(got.minute) * 60 + Number(got.second);
+  // The end of the window we are in, counted from the base in whole steps.
+  // With no base - a fresh install, or a store that has never seen the page -
+  // a window's length from now, which is the only guess available and is
+  // corrected by the first zero read off the well.
+  function windowEndFrom(base = state.base, now = Date.now()) {
+    if (!base || base > now) return now + WINDOW_MS;
+    return base + (Math.floor((now - base) / WINDOW_MS) + 1) * WINDOW_MS;
   }
 
-  // The next time the well wipes its slate, grace included. Counted forward in
-  // real milliseconds from where the NST clock currently stands, which on the
-  // two days a year that clock jumps an hour lands an hour out — inside the
-  // grace, and overruled by the page's own count in any case.
-  function nextGrantAt(when = Date.now()) {
-    const secs = nstSecondsIntoDay(new Date(when));
-    const marks = GRANT_HOURS.map((h) => h * 3600 + GRANT_GRACE_MS / 1000);
-    for (const mark of marks) if (secs < mark) return when + (mark - secs) * 1000;
-    return when + (86400 - secs + marks[0]) * 1000;
+  // A grant has been seen: the zero that was just read is the start of a
+  // window. Only called where that is actually news - see syncCount.
+  function baseWindowOn(at, why) {
+    state.base = at;
+    console.info(`${TAG} window starts now (${why})`);
   }
 
   // Rough on purpose: the grant time is approximate, so a readout to the
@@ -222,10 +220,16 @@
   }
 
   // The server's own number, printed on the page as "Wish Count: N".
+  //
+  // Read off the page's text rather than out of the <b> it is printed in, as
+  // the Daily Timers row reads it. This used to require a <b> whose whole
+  // contents were "Wish Count: N", which is one markup change away from
+  // reading null for ever - and null now costs more than a missing count,
+  // because the zero is what dates the window (see the header). A count
+  // nested as "Wish Count: <b>0</b>" would have gone unseen.
   function serverCount() {
-    const el = [...document.querySelectorAll("b")]
-      .find((b) => /^\s*Wish Count:\s*\d+\s*$/i.test(b.textContent || ""));
-    return el ? parseInt(el.textContent.match(/\d+/)[0], 10) : null;
+    const m = (document.body?.textContent || "").match(/Wish\s*Count:\s*(\d+)/i);
+    return m ? parseInt(m[1], 10) : null;
   }
 
   // Reconcile what we think with what the page says. The server wins wherever
@@ -237,6 +241,15 @@
       if (said !== state.count) {
         console.info(`${TAG} server says ${said} wish${said === 1 ? "" : "es"} this window`);
       }
+      // A zero where we thought there were wishes is the grant itself, and
+      // dates the window. A zero on a count that was already zero is not
+      // news; a store that has no base at all takes its phase from any real
+      // reading, since none is worse than an approximate one.
+      if (said === 0 && state.count > 0) {
+        baseWindowOn(Date.now(), "the well had granted since the last look");
+      } else if (said === 0 && !state.base) {
+        baseWindowOn(Date.now(), "first reading on this install");
+      }
       state.count = said;
     } else if (state.windowEnd && Date.now() >= state.windowEnd) {
       console.info(`${TAG} that count's window has been granted out; counting from zero again`);
@@ -245,7 +258,7 @@
     if (state.count === 0) state.windowEnd = 0;
     // A count read off the page needs a window of its own to expire with, or
     // the next page that prints no count has nothing to clear it by.
-    else if (!state.windowEnd) state.windowEnd = nextGrantAt();
+    else if (!state.windowEnd) state.windowEnd = windowEndFrom();
     save();
     return state.count;
   }
@@ -259,7 +272,7 @@
   // that has already begun.
   //
   // Called on an interval rather than a timeout to the exact moment, because
-  // the moment is approximate anyway (see nextGrantAt) and a browser throttles
+  // the moment is approximate anyway (see windowEndFrom) and a browser throttles
   // a background tab's timers to about a minute whatever period is asked for.
   // A minute late on a time nobody publishes to the minute is close enough.
   const ROLLOVER_EVERY_MS = 30 * 1000;
@@ -371,7 +384,7 @@
 
     // Counted before the click, because the click navigates and nothing after
     // it runs. The server's count overrules this on the next page anyway.
-    if (!state.windowEnd) state.windowEnd = nextGrantAt();
+    if (!state.windowEnd) state.windowEnd = windowEndFrom();
     state.count += 1;
     save();
     render();
@@ -690,7 +703,7 @@
     btn.disabled = spent();
     btn.title = spent()
       ? `All ${MAX_WISHES} wishes used this window — the well's own limit.`
-        + ` The next grant is ${gapWords((state.windowEnd || nextGrantAt()) - Date.now())}`
+        + ` The next grant is ${gapWords((state.windowEnd || windowEndFrom()) - Date.now())}`
         + ` away, and wipes the count.`
       : state.running
         ? "Stop wishing. The window's count is kept."
