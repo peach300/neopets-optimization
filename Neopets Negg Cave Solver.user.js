@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Negg Cave Solver
 // @namespace    local-advisor-fork
-// @version      1.0
+// @version      1.1
 // @description  Puts a button on the Negg Cave that opens The Daily Neopets' solver beside the puzzle, with the page's source already pasted in. Reads and copies; it does not touch the cave's own controls.
 // @author       Austin Ryder
 // @contributor  Negg Cave Solver by @themagicteeth (Greasy Fork 431167); this is a restyled fork that opens the solver in a window beside the cave instead of in a tab
@@ -237,7 +237,7 @@
     const btn = document.createElement("button");
     btn.id = "ncs-btn";
     btn.type = "button";
-    btn.textContent = "Solve it beside this";
+    btn.textContent = "Solve it";
     btn.title = "Opens The Daily Neopets' solver in a window on the "
       + `${CONFIG.SOLVER_SIDE} half of the screen, with this page's source already in it`;
     btn.addEventListener("click", () => openBeside(SOLVER_URL));
