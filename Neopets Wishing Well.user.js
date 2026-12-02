@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Wishing Well
 // @namespace    local-advisor-fork
-// @version      1.4
+// @version      1.5
 // @description  Wishes at the Wishing Well for you, naming an item the well has actually granted lately, up to the seven a twelve-hour window allows. It submits the well's own form and spends 22 NP a wish; SUBMIT_WISHES false fills the form and leaves the click to you.
 // @author       Austin Ryder
 // @contributor  Auto-Wisher by @dogwithglasses (Greasy Fork 532440, MIT); this is a restyled fork
@@ -193,17 +193,23 @@
 
   // ------------------------------------------------------------- the counting
 
-  // The end of the window we are in, counted from the base in whole steps.
+  // The end of the window the last zero started: one window from the base,
+  // not a stepped multiple of it. A stale base should give a boundary in the
+  // past, which lets the count clear, rather than the next tick of a phase
+  // nobody has confirmed since - a base a day old could otherwise put the
+  // boundary minutes away and expire a window that had just begun.
+  //
   // With no base - a fresh install, or a store that has never seen the page -
   // a window's length from now, which is the only guess available and is
   // corrected by the first zero read off the well.
   function windowEndFrom(base = state.base, now = Date.now()) {
     if (!base || base > now) return now + WINDOW_MS;
-    return base + (Math.floor((now - base) / WINDOW_MS) + 1) * WINDOW_MS;
+    return base + WINDOW_MS;
   }
 
-  // A grant has been seen: the zero that was just read is the start of a
-  // window. Only called where that is actually news - see syncCount.
+  // A zero has been read, which puts the grant at or before that moment and
+  // so starts a window here. Called on every zero the page shows - see
+  // syncCount.
   function baseWindowOn(at, why) {
     state.base = at;
     console.info(`${TAG} window starts now (${why})`);
@@ -241,14 +247,15 @@
       if (said !== state.count) {
         console.info(`${TAG} server says ${said} wish${said === 1 ? "" : "es"} this window`);
       }
-      // A zero where we thought there were wishes is the grant itself, and
-      // dates the window. A zero on a count that was already zero is not
-      // news; a store that has no base at all takes its phase from any real
-      // reading, since none is worse than an approximate one.
-      if (said === 0 && state.count > 0) {
-        baseWindowOn(Date.now(), "the well had granted since the last look");
-      } else if (said === 0 && !state.base) {
-        baseWindowOn(Date.now(), "first reading on this install");
+      // A zero dates the window, every time: it puts the grant at or before
+      // this moment, so a window from here is the earliest the next one can
+      // be. Dating only a zero that moved the count left a stale phase in
+      // charge, and a stale phase can put the boundary minutes away - the
+      // window the panel counted was then over almost as soon as the first
+      // wish went in. Walking the base later is the safe direction, and the
+      // page's own zero is what clears the count in any case.
+      if (said === 0) {
+        baseWindowOn(Date.now(), "the well was empty when this page looked");
       }
       state.count = said;
     } else if (state.windowEnd && Date.now() >= state.windowEnd) {

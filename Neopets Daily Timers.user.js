@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.17
+// @version      3.18
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -1166,7 +1166,7 @@
       // twelve hours from the last grant it was seen to make. See
       // wellWindowEnd.
       resetsIn: msUntilWellGrant,
-      resetsAt: "twelve hours from the last grant this row saw",
+      resetsAt: "twelve hours from the last empty well this row saw",
       spanWords: "this window",
       settled() {
         // The well's own figure, read as a yes or no rather than as a tally.
@@ -1209,23 +1209,16 @@
         // turning over. So the row clears, which readSettled does for a row
         // it was still holding.
         //
-        // It also dates the window, but only where it is news. A zero found
-        // on a visit the row was still holding shut is the grant itself:
-        // something was used, and now nothing is, so the grant happened
-        // between the two readings and the window starts here. A zero on a
-        // row that was already Ready says nothing new - you simply have not
-        // wished yet - and re-phasing on it would walk the window later and
-        // later with every idle visit, which is the bug the old pad had in
-        // another costume.
+        // It also dates the window, every time it is seen. A zero puts the
+        // grant at or before this moment, so a window from here is the
+        // earliest the next grant can be, and that is what a mark made after
+        // this reading should run to.
         //
-        // The one exception is a store with no base at all, where any real
-        // reading beats none: a fresh install takes its phase from the first
-        // zero it sees and corrects it at the first grant it watches happen.
-        if (liveTimer("wishingwell")) {
-          setWellBase(Date.now(), "the well had granted since the last look");
-        } else if (!wellBaseAt()) {
-          setWellBase(Date.now(), "first reading on this install");
-        }
+        // This used to re-date only a zero that was news, and a stale phase
+        // could then cut a window to five minutes - see the note above
+        // wellWindowEnd. An idle zero walking the window later is the safe
+        // direction and costs nothing.
+        setWellBase(Date.now(), "the well was empty when this row looked");
         return false;
       },
     },
@@ -1704,11 +1697,24 @@
   //
   // None of it was necessary, because the well says when it has granted:
   // "Wish Count: 0" is a wiped slate, and a wiped slate is the grant. So the
-  // clock here keeps no hours of its own. It keeps the moment a zero was seen
-  // and counts twelve hours from there, in twelve-hour steps - see
-  // wellWindowEnd. One sighting gives the phase and the period does the rest,
-  // and every later sighting re-phases it, so the row tracks the drift
-  // exactly instead of estimating it.
+  // clock here keeps no hours of its own. It keeps the moment a zero was last
+  // seen and counts one window from there - see wellWindowEnd.
+  //
+  // Every zero re-dates it, which is the fix for a window that ran out
+  // minutes after it started. The first cut re-dated only a zero that was
+  // news - one found on a row still being held shut - to stop an idle visit
+  // walking the window later and later. But that left the stale phase in
+  // charge of the one case that matters. A base two days old puts its
+  // boundaries at 09:00 and 21:00; a zero read at 20:50 was not news, so the
+  // phase stood, and a wish at 20:55 marked the row off until 21:00 - five
+  // minutes, on a window that had barely been touched.
+  //
+  // Walking the base later costs nothing, which is why that guard was not
+  // worth its keep. The clock's only job is to stop a mark expiring early; it
+  // never has to be right, because the reset itself is read off the page - a
+  // zero clears the row whatever the clock says. So the base leans late on
+  // purpose. The row would rather hold a mark an hour too long than send you
+  // to a well you have already emptied.
   //
   // What is stored is a single timestamp. Nothing else, and no NST hour.
   // The Haunted Woods Hunt's own sentence for a day that is spent, cut down
@@ -1753,28 +1759,30 @@
     const at = held && Number.isFinite(held.at) ? held.at : 0;
     // A base from the future, or from before this script existed, is a store
     // that has been edited or a clock that has been moved. Ignore it rather
-    // than counting twelve-hour steps from it.
+    // than counting a window from it.
     return at > 0 && at <= Date.now() ? at : 0;
   }
 
-  // A grant has been seen. Called with the moment the zero was read, which is
-  // the start of a window, and only from the places that know a grant has
-  // actually happened - see the row's settled().
+  // A zero has been read, which puts the grant at or before that moment and
+  // so starts a window here. Called with the moment of the reading, on every
+  // zero the row sees - see the row's settled() for why every one counts.
   function setWellBase(at, why) {
     writeJSON(WELL_BASE_KEY, { at });
     console.info(`${TAG} wishingwell: window starts now (${why})`);
   }
 
-  // The end of the window we are in, counted from the base in whole steps.
+  // The end of the window the last zero started. One window from the base,
+  // not a stepped multiple of it: a base that has gone stale should give a
+  // boundary in the past, which expires a mark, rather than the next tick of
+  // a phase nobody has confirmed in two days.
+  //
   // With no base at all - a fresh install that has not seen the page - a
   // window's length from now, which is the most honest guess available and is
   // corrected by the first zero.
   function wellWindowEnd() {
     const base = wellBaseAt();
     if (!base) return Date.now() + WELL_WINDOW_MS;
-    const now = Date.now();
-    const steps = Math.floor((now - base) / WELL_WINDOW_MS) + 1;
-    return base + steps * WELL_WINDOW_MS;
+    return base + WELL_WINDOW_MS;
   }
 
   function msUntilWellGrant() {
