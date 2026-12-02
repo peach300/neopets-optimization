@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.16
+// @version      3.17
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -1322,7 +1322,7 @@
   const IMG_HOST = "https://images.neopets.com";
   const ICONS = {
     wishingwell: "items/stamp_neo_well.gif",
-    dome: "items/bd_spirit_blade.gif",
+    dome: "items/bd_nq2_apocolypse_sword.gif",
     dicearoo: "items/fur_dice_gold.gif",
     slots: "games/clicktoplay/icon_8.gif",
     fishing: "items/vor_evilcarp.gif",
@@ -1345,19 +1345,19 @@
     shrine: "items/bd_desert_deathmask.gif",
     braintree: "items/toy_brain1.gif",
     hiddentower: "items/fyora_supreme_doll.gif",
-    magmapool: "items/bg_magma_pool.gif",
+    magmapool: "items/sta_moltara_magmapool.gif",
     trudy: "items/boo_defender_mynci.gif",
     tombola: "items/toy_squeezy_tombola.gif",
     fruitmachine: "items/food_desert3.gif",
     applebobbing: "items/spf_slimy_apple.gif",
     anchor: "items/fur_pirate_anchor.gif",
-    foodclub: "items/fatboyburger.gif",
-    forgottenshore: "items/bg_forgotten_shore.gif",
+    foodclub: "games/pages/trophies/88_1.png",
+    forgottenshore: "items/toy_dd_rowboat.gif",
     desertedtomb: "items/bd_ger_goldtalisman.gif",
     omelette: "items/om_sausage_pepperoni1.gif",
     jelly: "items/jel_cornupepper_whole.gif",
     lunar: "items/fur_lunar_chart.gif",
-    neggcave: "items/gif_fony14_fg_darkmagic.gif",
+    neggcave: "items/negg_ultimate.gif",
     darkcave: "items/mmat_moltite.gif",
     quarry: "items/mmat_obsidian.gif",
     council: "items/toy_kingaltador_figure.gif",
@@ -1369,7 +1369,7 @@
     kikopop: "items/foo_kiko_carmelpopcorn.gif",
     lostinthedark: "items/gwl_empty_lantern.gif",
     grundo: "items/plu_TDMBGPOP_replica.gif",
-    caverns: "items/bg_faerie_caverns.gif",
+    caverns: "items/fbo_caverns_map.gif",
     bank: "items/ltoo_scorch_bank.gif",
     hauntedwoodshunt: "items/spookyfoo_putridpumpkin.gif",
     // The game-page art rather than an item: games/, not items/, which is why
@@ -1380,7 +1380,7 @@
     training: "items/codestone3.gif",
     ninjatraining: "items/codestone12.gif",
     academy: "items/dubloon2.gif",
-    lab: "items/labmap_09.gif",
+    lab: "items/plu_madscientist_labray.gif",
     petpetlab: "items/petpetlab_soot.gif",
     coincidence: "items/rpp_reu2014_robotassispetpet.gif",
     mystic: "items/toy_plushie_mystic.gif",
@@ -3708,6 +3708,22 @@
     // a frame would build the panel this function is otherwise never asked
     // for there.
     if (!TOP_FRAME) return;
+    // Built if there is none - and also if the one we have is no longer in
+    // the document. A page that rewrites itself after load takes the panel
+    // with it: a late document.write reopens the document, and a template
+    // that replaces the body throws out everything under it. `panel` goes on
+    // pointing at the detached node, so the clock keeps writing numbers into
+    // something nobody can see, and the symptom is a panel missing on one
+    // page in fifty with nothing in the console to say why. Everything built
+    // against the old node goes with it, or the next tick writes rows into a
+    // body that is no longer there either.
+    if (panel && !panel.isConnected) {
+      panel = null;
+      body = null;
+      mini = null;
+      rowCache = new Map();
+      rowsKey = "";
+    }
     if (!panel) buildPanel();
 
     // `needsYou` survives the ready-only filter. Symol Hole with no window
