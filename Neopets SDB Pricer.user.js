@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      2.0
-// @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a market price on every row, a total for the page, and a button that walks the whole SDB page by page and totals it. It reads and prices; it moves nothing.
+// @version      3.0
+// @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a price on every row, a total for the page, a button that walks the whole SDB and totals it, and a sortable breakdown of every item you own with NP and donation-point values. It reads and prices; it moves nothing.
 // @author       Austin Ryder
-// @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2); this is a restyled, self-contained fork that adds the whole-box re-scan
+// @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2) - the prices, their wording, and the API this is built on
+// @contributor  SDB Sorter and Est. NP/CC Value by NeoQuest.Guide (v20261104, MIT) - the breakdown table, its donation-point bands and its Shop Wizard rules
 // @match        *://www.neopets.com/safetydeposit.phtml*
 // @match        *://neopets.com/safetydeposit.phtml*
 // @grant        GM_xmlhttpRequest
@@ -16,7 +17,24 @@
 // @updateURL    https://raw.githubusercontent.com/peach300/neopets-optimization/main/Neopets%20SDB%20Pricer.user.js
 // ==/UserScript==
 //
-// FORKED FROM
+// FORKED FROM, AND MERGED WITH
+//
+// Two scripts, which were always two halves of one thing. itemdb's pricer put
+// a price on each row and a total in the header, and stopped at the page you
+// were on. NeoQuest.Guide's SDB Sorter took the long view - every item you
+// own, sorted by what it is worth, with donation points beside it - and asked
+// you to click Next through a hundred and three pages by hand to collect it.
+//
+// This has both, and the walk is what joins them: the thing the sorter wanted
+// you to do by hand is the thing the pricer's re-scan already does. Press it
+// once and the breakdown fills itself.
+//
+// Who contributed what is in the @contributor lines above, and said again
+// where it appears in the code. The donation-point bands and the two Shop
+// Wizard lists are NeoQuest.Guide's, kept as they had them; the prices and
+// every awkward-case wording are itemdb's.
+//
+// WHAT THE PRICER WAS
 //
 // "itemdb - Safety Deposit Box Pricer" v2.1.2 by itemdb (itemdb.com.br). The
 // thing worth forking is itemdb itself: a community price database with an API
@@ -54,6 +72,18 @@
 //     item id, so a page you have seen before prices itself before the network
 //     answers, and the whole SDB has a total even on a page showing thirty
 //     items of it.
+//   - The breakdown: one row per item the SDB has been seen to hold, with
+//     what it is worth, what it is worth donated, and the sum of both, under
+//     the sorting and filtering the sorter had. It reads the two stores and
+//     never the network, so a sort or a filter costs a redraw and nothing
+//     else.
+//   - Which is cheaper than it was, because the SDB describes its own items.
+//     The sorter had to ask itemdb for a category and a rarity; the SDB sends
+//     both in the reply that draws the page (type_name, obj_rarity), so the
+//     only thing left to ask for is the price. That also keeps this on
+//     itemdb's "pricer" intent - the cheap one, cached for an hour, the one
+//     their own documentation names after this script - rather than the
+//     fatter "card" intent the sorter needed for its category column.
 //   - And the re-scan, which is the point of the fork.
 //
 // THE RE-SCAN
@@ -117,12 +147,30 @@
 // request being replayed. The panel says which pool a figure covers rather
 // than calling one pool's total the whole SDB.
 //
-// RUNNING IT BESIDE itemdb's OWN
+// RUNNING IT BESIDE THE TWO IT CAME FROM
 //
-// Don't. They do the same job on the same rows: both would price every line
-// and both would want the header's total, and the ids here are prefixed so
-// that the two cannot quietly overwrite each other's figure while they do it.
-// Turn itemdb's off in Tampermonkey and use one or the other.
+// Don't. itemdb's pricer prices the same rows and wants the same header
+// total - the ids here are prefixed so the two cannot quietly overwrite each
+// other's figure, but one of them should be off. NeoQuest.Guide's sorter
+// keeps its own copies of the same two stores under its own keys and draws
+// its own table above this one; nothing breaks if both run, but you will have
+// two of everything and pay itemdb twice for it.
+//
+// WHAT IS KEPT, AND WHERE
+//
+// Four stores, all localStorage, all on www.neopets.com:
+//
+//   np_sdb_items   - what the SDB said: id to quantity, name, category and
+//                    rarity. Written by every page you open and by the walk.
+//   np_sdb_prices  - what itemdb said, trimmed to the fields the price cell
+//                    and the breakdown read. Oldest readings go first once it
+//                    is over its cap.
+//   np_sdb_scan    - the last full walk: when, how many pages and items, the
+//                    total, and which pool it covered.
+//   np_sdb_prefs   - the breakdown's sort, filters and switches.
+//
+// The cross on a breakdown row forgets that item, for the ones you have taken
+// out of the SDB since.
 //
 // SCOPE, and the ground rule
 //
@@ -189,6 +237,8 @@
 
   const API_MANY = "https://itemdb.com.br/api/v2/items/many";
   const ITEMDB = "https://itemdb.com.br";
+  // The site's own art host, for the three search icons in the breakdown.
+  const IMG_HOST = "https://images.neopets.com";
   // itemdb's own tracking parameter, kept so links from this script are
   // recognisable as script traffic at their end, marked as the fork so their
   // numbers for their own script stay their own.
@@ -237,10 +287,20 @@
       name: item.name || null,
       status: item.status || null,
       type: item.type || null,
+      // Carried by the pricer intent, and the input to the donation-point
+      // table; the SDB prints a rarity too, and either will do.
+      rarity: Number.isFinite(item.rarity) ? item.rarity : null,
       price: item.price
         ? { value: item.price.value ?? null, type: item.price.type || null, flags: item.price.flags || null }
         : null,
-      ncValue: item.ncValue ? { range: item.ncValue.range || null } : null,
+      ncValue: item.ncValue
+        ? {
+            range: item.ncValue.range || null,
+            // What the breakdown sorts NC items by: the bottom of the range,
+            // which is the only part of it that is a number.
+            min: Number.isFinite(item.ncValue.minValue) ? item.ncValue.minValue : null,
+          }
+        : null,
       saleStatus: item.saleStatus ? { status: item.saleStatus.status || null } : null,
       flags: item.flags || null,
       at: Date.now(),
@@ -273,6 +333,99 @@
         .forEach((id) => delete cache.items[id]);
     }
     writeJSON(PRICE_KEY, cache);
+  }
+
+  // ---------------------------------------------------------------- the item log
+  //
+  // What the SDB itself said about each item, as against what itemdb says: the
+  // quantity, and the name, category and rarity the page prints beside it.
+  //
+  // Those three are the reason the sorter's table does not need a second kind
+  // of lookup. itemdb's pricer intent - the cheap one, the one their own docs
+  // name after this script - carries a price, a rarity and the liquidity flag
+  // but no category, and the category is what half the filtering is for. The
+  // SDB sends it in its own reply (type_name, beside obj_rarity and the rest),
+  // so it costs nothing to keep, and the only thing left to ask itemdb for is
+  // the price.
+  const ITEMS_KEY = "np_sdb_items";
+  const items = readJSON(ITEMS_KEY, null) || {};
+
+  function logItems(list) {
+    let news = false;
+    for (const it of list) {
+      if (!it || !it.id) continue;
+      const held = items[it.id] || {};
+      const next = {
+        qty: Number.isFinite(it.qty) ? it.qty : held.qty || 1,
+        name: it.name || held.name || null,
+        cat: it.cat || held.cat || null,
+        rarity: Number.isFinite(it.rarity) ? it.rarity : (held.rarity ?? null),
+        nc: it.nc ?? held.nc ?? false,
+        at: Date.now(),
+      };
+      // Written back only on a change, so idling on one page does not rewrite
+      // the whole store every few seconds.
+      if (
+        held.qty !== next.qty || held.name !== next.name ||
+        held.cat !== next.cat || held.rarity !== next.rarity
+      ) {
+        news = true;
+      }
+      items[it.id] = next;
+    }
+    if (news) writeJSON(ITEMS_KEY, items);
+    return news;
+  }
+
+  function forgetItems(ids) {
+    for (const id of ids) delete items[String(id)];
+    writeJSON(ITEMS_KEY, items);
+  }
+
+  // Donation points, which is the other thing an SDB is worth: the Money Tree
+  // and the soup kitchen pay in charity points rather than NP, and the table
+  // of rarity bands below is NeoQuest.Guide's, kept exactly as their SDB
+  // Sorter had it (see the header). Rarity is the only input, and the SDB
+  // prints that itself.
+  function donationPoints(rarity, name) {
+    if (name === "Sticky Snowball") return 1;
+    const r = Number.isFinite(rarity) ? rarity : 0;
+    if (r < 80) return 3;
+    if (r < 90) return 5;
+    if (r < 98) return 8;
+    if (r < 101) return 6;
+    if (r < 102) return 1;
+    if (r < 180) return 10;
+    return 0;
+  }
+
+  // ------------------------------------------------------------- the settings
+
+  // The breakdown's own sort, filters and switches. Kept apart from the price
+  // cache and the item log because this is the only part of the store that is
+  // a preference rather than data, and the only part worth keeping when the
+  // rest is thrown away.
+  const PREFS_KEY = "np_sdb_prefs";
+  const PREFS = {
+    sortBy: "stackValue",
+    reverse: false,
+    top: 50,
+    name: "",
+    cat: "",
+    rarityMin: 0,
+    rarityMax: 999,
+    minValue: 0,
+    hideNc: true,
+    hideWorthless: true,
+    hideTotals: false,
+    open: false,
+  };
+  const prefs = { ...PREFS, ...(readJSON(PREFS_KEY, null) || {}) };
+
+  function setPref(key, value) {
+    prefs[key] = value;
+    writeJSON(PREFS_KEY, prefs);
+    renderSheet();
   }
 
   function lastScan() {
@@ -372,6 +525,23 @@
     const input = row.querySelector(SEL.imgWrap);
     const found = input?.id?.match(/\d+/);
     return found ? found[0] : null;
+  }
+
+  // The rest of what a row says about its item, for the breakdown. The page
+  // prints all three in plain words - "Type: Clothes", "Rarity: R101
+  // (special)" - so they are read as words rather than guessed at.
+  function rowFacts(row) {
+    const id = rowItemId(row);
+    if (!id) return null;
+    const rarity = row.querySelector(".sdb-item-rarity-text")?.textContent.match(/r\s*(\d{1,3})/i);
+    const cat = row.querySelector(".sdb-item-meta")?.textContent.replace(/^\s*type:\s*/i, "").trim();
+    return {
+      id,
+      qty: rowQtyFromMarkup(row),
+      name: row.querySelector(".sdb-item-name")?.textContent.trim() || null,
+      cat: cat || null,
+      rarity: rarity ? Number(rarity[1]) : null,
+    };
   }
 
   // How many of the item this row is. The feed says so outright and that is
@@ -807,6 +977,108 @@
                   inset 0 2px 0 1px rgba(253,249,220,1),
                   0 0 0 2px rgba(0,0,0,1) !important;
     }
+    /* The second button in the bar - the one that opens the breakdown - is
+       the same control a size down, which is the house small button. */
+    #npsdb-more {
+      flex: none !important; cursor: pointer !important;
+      margin: 0 !important; padding: 2px 10px 5px !important;
+      font: 9pt/1.1 ${CAFETERIA} !important; color: #363636 !important;
+      white-space: nowrap !important; outline: none !important;
+      background: linear-gradient(#f6e250, #ebb233) !important;
+      border: #fff solid 1px !important; border-radius: 15px !important;
+      box-shadow: inset 0 0 0 1px rgba(246,226,80,1),
+                  inset 0 -3px 2px 3px rgba(196,124,25,1),
+                  inset 0 2px 0 1px rgba(253,249,220,1),
+                  0 0 0 2px rgba(0,0,0,1) !important;
+    }
+    #npsdb-more:hover, #npsdb-more:focus {
+      background: linear-gradient(#ffff54, #ffd328) !important;
+    }
+
+    /* ---- the breakdown ---- */
+    /* Its own scroll, so a table of fifty rows does not push the SDB itself
+       off the bottom of the page. The height is the sorter's 250px grown to
+       fit the house row height. */
+    #npsdb-sheet {
+      background: #fff !important; border-top: 1px solid #bcd3ec !important;
+      padding: 8px 10px 10px !important; max-height: 430px !important;
+      overflow: auto !important; resize: vertical !important;
+    }
+    #npsdb-controls {
+      display: flex !important; flex-wrap: wrap !important;
+      align-items: center !important; gap: 6px 14px !important;
+      padding-bottom: 7px !important; border-bottom: 1px solid #cfe0f2 !important;
+    }
+    .npsdb-ctl {
+      display: flex !important; align-items: center !important; gap: 5px !important;
+      font: 10.5px/1.4 ${MUSEO} !important; color: #4a5a6a !important;
+    }
+    .npsdb-ctl select,
+    .npsdb-ctl input[type="text"],
+    .npsdb-ctl input[type="number"] {
+      font: 11.5px/1.3 ${MUSEO} !important; color: #22303f !important;
+      border: 1px solid #b7c9dd !important; border-radius: 5px !important;
+      padding: 1px 4px !important; background: #fff !important; margin: 0 !important;
+    }
+    .npsdb-ctl input[type="number"] { width: 62px !important; }
+    .npsdb-ctl input[type="text"] { width: 120px !important; }
+    .npsdb-ctl input[type="checkbox"] { width: 13px !important; height: 13px !important; margin: 0 !important; }
+    #npsdb-sum {
+      display: flex !important; flex-wrap: wrap !important;
+      gap: 3px 18px !important; padding: 7px 0 !important;
+      border-bottom: 1px solid #cfe0f2 !important;
+      font: 10.5px/1.5 ${MUSEO} !important; color: #4a5a6a !important;
+    }
+    #npsdb-sum b {
+      color: #1b4f85 !important; font: 11.5px/1.5 ${MONO} !important;
+      font-variant-numeric: tabular-nums !important;
+      font-feature-settings: "tnum" 1 !important;
+    }
+    #npsdb-table { width: 100% !important; border-collapse: collapse !important; }
+    #npsdb-table th {
+      position: sticky !important; top: 0 !important; z-index: 1 !important;
+      background: #eaf2fb !important; cursor: pointer !important;
+      text-align: left !important; padding: 4px 6px !important;
+      border-bottom: 1px solid #bcd3ec !important;
+      font: 11pt/1.1 ${CAFETERIA} !important; color: #1b4f85 !important;
+      white-space: nowrap !important;
+    }
+    #npsdb-table th:hover { background: #dce8f6 !important; }
+    #npsdb-table th[data-dir]::after { content: attr(data-dir) !important; opacity: 0.75 !important; }
+    #npsdb-table td {
+      padding: 3px 6px !important; border-top: 1px solid #eef4fb !important;
+      font: 11px/1.45 ${MUSEO} !important; color: #333 !important;
+      vertical-align: middle !important;
+    }
+    #npsdb-table tbody tr:nth-child(even) td { background: #f6f9fd !important; }
+    #npsdb-table tbody tr:hover td { background: #eaf2fb !important; }
+    /* Every figure in the breakdown is in a column of figures, so all of them
+       are monospaced and right-aligned. */
+    #npsdb-table td.n {
+      text-align: right !important; color: #1b4f85 !important;
+      font: 11px/1.45 ${MONO} !important;
+      font-variant-numeric: tabular-nums !important;
+      font-feature-settings: "tnum" 1 !important;
+    }
+    #npsdb-table a { color: #2367B5 !important; text-decoration: none !important; }
+    #npsdb-table a:hover { text-decoration: underline !important; }
+    .npsdb-links {
+      display: flex !important; flex-flow: row nowrap !important;
+      align-items: center !important; gap: 4px !important;
+    }
+    .npsdb-links img, .npsdb-links svg {
+      width: 16px !important; height: 16px !important; display: block !important;
+    }
+    .npsdb-drop {
+      cursor: pointer !important; background: none !important; border: 0 !important;
+      padding: 0 !important; color: #7b8aa0 !important; line-height: 1 !important;
+      font: 11px/1 ${MUSEO} !important;
+    }
+    .npsdb-drop:hover { color: #a94442 !important; }
+    #npsdb-empty {
+      padding: 10px 2px !important; color: #4a5a6a !important;
+      font: 11px/1.5 ${MUSEO} !important;
+    }
   `;
 
   function injectStyles() {
@@ -900,6 +1172,18 @@
     elNote.id = "npsdb-note";
     body.appendChild(elNote);
 
+    const more = el("button", null, "Breakdown");
+    more.id = "npsdb-more";
+    more.type = "button";
+    more.title = "Every item this script has seen, with what it is worth";
+    more.addEventListener("click", () => {
+      prefs.open = !prefs.open;
+      writeJSON(PREFS_KEY, prefs);
+      sheet.hidden = !prefs.open;
+      renderSheet();
+    });
+    body.appendChild(more);
+
     btn = el("button");
     btn.id = "npsdb-btn";
     btn.type = "button";
@@ -907,6 +1191,7 @@
     body.appendChild(btn);
 
     bar.appendChild(body);
+    bar.appendChild(buildSheet());
     place();
   }
 
@@ -1016,7 +1301,18 @@
     const id = raw.obj_info_id ?? raw.objInfoId ?? raw.item_id ?? raw.obj_info ?? null;
     if (id == null) return null;
     const qty = Number(raw.amount ?? raw.quantity ?? raw.qty ?? 1);
-    return { id: String(id), qty: Number.isFinite(qty) && qty > 0 ? qty : 1 };
+    const rarity = Number(raw.obj_rarity ?? raw.rarity ?? NaN);
+    return {
+      id: String(id),
+      qty: Number.isFinite(qty) && qty > 0 ? qty : 1,
+      // Everything below is the SDB's own description of the item, taken
+      // where it offers it. None of it is required: an SDB that stops sending
+      // a category costs the breakdown a column, not a figure.
+      name: raw.obj_name || raw.name || null,
+      cat: raw.type_name || raw.category || null,
+      rarity: Number.isFinite(rarity) ? rarity : null,
+      nc: raw.is_nc ?? raw.isNC ?? null,
+    };
   }
 
   // An item list anywhere a JSON reply might reasonably put one. The SDB's own
@@ -1234,13 +1530,7 @@
     if (!res.ok) throw new Error(`the SDB answered ${res.status} for page ${index + 1}`);
     const doc = new DOMParser().parseFromString(await res.text(), "text/html");
     const rows = Array.from(doc.querySelectorAll(`${SEL.table} tr`)).slice(1);
-    const items = [];
-    for (const row of rows) {
-      const input = row.querySelector(SEL.imgWrap);
-      const id = input?.id?.match(/\d+/)?.[0];
-      if (!id) continue;
-      items.push({ id, qty: rowQtyFromMarkup(row) });
-    }
+    const items = rows.map(rowFacts).filter(Boolean);
     return { items, guessed: items.length > 0, pages: 0 };
   }
 
@@ -1291,6 +1581,13 @@
     const ids = sdbRows().map(rowItemId).filter(Boolean);
     if (!ids.length) return;
 
+    // A page read out of its own markup logs what it can see, the same as a
+    // page that announced itself through the feed.
+    if (!sawFeed) {
+      logItems(sdbRows().map(rowFacts).filter(Boolean));
+      renderSheet();
+    }
+
     // The cache first, so a page you have seen before is priced before the
     // network has been asked anything.
     const held = fromCache(ids);
@@ -1306,6 +1603,7 @@
       // has answered before, so a hiccup at their end does not blank a row
       // that was priced a minute ago.
       paint({ ...held, ...fresh }, true);
+      renderSheet();
     } catch (err) {
       console.error(`${TAG} itemdb would not price this page`, err);
       showError(err.message);
@@ -1385,6 +1683,7 @@
       }
       prints.add(print);
       pages += 1;
+      logItems(got.items);
       if (i === 0 && got.items.length) perPage = got.items.length;
       if (got.pages) says = got.pages;
       if (got.guessed) guessed = true;
@@ -1468,6 +1767,7 @@
       }
       console.info(`${TAG} walked ${pages} pages, ${seen.size} items, ${intl.format(total)} NP`);
     }
+    renderSheet();
     render();
   }
 
@@ -1530,6 +1830,11 @@
 
     noteFeed(req, items.length);
     for (const it of items) qtyByIdOnScreen.set(it.id, it.qty);
+    // The SDB has just described a page of its own contents, which is the
+    // cheapest the breakdown's figures ever get: no request of ours, and the
+    // name, category and rarity included.
+    logItems(items);
+    renderSheet();
     sawFeed = true;
     // The reply can beat the table it is going to fill, so the pricing waits
     // for rows to exist rather than assuming they do.
@@ -1593,6 +1898,454 @@
     return realSend.call(this, body);
   };
 
+  // --------------------------------------------------------------- the breakdown
+  //
+  // The sorter half: one row per item the SDB has been seen to hold, with what
+  // it is worth, what it is worth donated, and the sum of both. See the header
+  // for whose idea this was.
+  //
+  // It reads the two stores and nothing else. The item log is what the SDB
+  // said; the price cache is what itemdb said; neither is fetched here, so
+  // sorting a column or typing in a filter costs nothing but a redraw.
+
+  // The Super Shop Wizard cannot search these, so their row links to the
+  // ordinary wizard instead - and the second list is the exceptions to the
+  // first, which are searchable despite the name. Both are NeoQuest.Guide's
+  // lists, kept as they had them.
+  const NO_SSW = [
+    "Average Nerkmid", "Lesser Nerkmid", "Aluminium Nerkmid", "Good Nerkmid",
+    "Super Nerkmid", "Ultimate Nerkmid", "Ultra Nerkmid", "Normal Platinum Nerkmid",
+    "Normal Golden Nerkmid", "Copper Nerkmid", "Basic Golden Nerkmid",
+    "Basic Platinum Nerkmid", "Ultra Golden Nerkmid", "Golden Nerkmid X",
+    "Ultra Platinum Nerkmid", "Platinum Nerkmid X", "Golden Nerkmid XX",
+    "Magical Golden Nerkmid", "Platinum Nerkmid XX", "Magical Platinum Nerkmid",
+    "Paint Brush", "Secret Laboratory Map", "Transmogrification Potion",
+  ];
+  const SSW_ANYWAY = [
+    "Candy Paint Brush", "Valentine Paint Brush", "Dimensional Paint Brush",
+    "Elderly Petpet Paint Brush", "Eventide Petpet Paint Brush",
+    "Lutari Transmogrification Potion", "Magma Petpet Paint Brush",
+    "Marble Paint Brush", "Nimmo Transmogrification Potion", "Oil Paint Brush",
+    "Origami Paint Brush", "Pastel Paint Brush", "Polka Dot Paint Brush",
+    "Poogle Transmogrification Potion", "Spring Petpet Paint Brush",
+    "Stealth Paint Brush", "Stealthy Petpet Paint Brush", "Steampunk Paint Brush",
+    "Toy Paint Brush", "Valentine Petpet Paint Brush",
+    "Vandagyre Transmogrification Potion", "Woodland Petpet Paint Brush",
+    "25th Anniversary Paint Brush",
+  ];
+
+  const hasSSW = () => !!document.querySelector(".navsub-ssw-icon__2020");
+  const canSSW = (name) =>
+    hasSSW() && (!NO_SSW.some((n) => name.includes(n)) || SSW_ANYWAY.some((n) => name.includes(n)));
+
+  // The page's own Super Shop Wizard, opened and filled rather than searched:
+  // the search is the user's click, which is where this script stops.
+  function openSSW(name) {
+    const widget = document.querySelector("#ssw__2020");
+    if (!widget) return;
+    widget.style.display = "block";
+    const field = widget.querySelector("#searchstr");
+    const how = widget.querySelector("#ssw-criteria");
+    if (field) field.value = name;
+    if (how) how.value = "exact";
+  }
+
+  const plus = (name) => encodeURIComponent(name.trim()).replace(/%20/g, "+");
+  const slugOf = (row) => row.slug || row.name.trim().toLowerCase().replace(/\s+/g, "-");
+
+  function breakdownRows() {
+    const out = [];
+    for (const [id, held] of Object.entries(items)) {
+      const rec = cached(id);
+      const qty = Number.isFinite(held.qty) ? held.qty : 1;
+      // A price is a price only where itemdb has one and the item is an NP
+      // item: a no-trade item and an item nobody has priced both come back
+      // with nothing, and neither is worth zero.
+      const value =
+        rec && rec.type === "np" && Number.isFinite(rec.price?.value) ? rec.price.value : null;
+      const rarity = Number.isFinite(held.rarity) ? held.rarity : rec?.rarity ?? null;
+      const name = held.name || rec?.name || `Item ${id}`;
+      const points = donationPoints(rarity, name);
+      out.push({
+        id,
+        name,
+        slug: rec?.slug || null,
+        cat: held.cat || null,
+        rarity,
+        qty,
+        nc: held.nc ?? rec?.type === "nc",
+        value,
+        stackValue: value === null ? null : value * qty,
+        cc: points,
+        stackCc: points * qty,
+        ncMin: rec?.ncValue?.min ?? null,
+        known: !!rec,
+      });
+    }
+    return out;
+  }
+
+  function filterRows(rows) {
+    const name = prefs.name.trim().toLowerCase();
+    const cat = prefs.cat.trim().toLowerCase();
+    return rows.filter((row) => {
+      if (prefs.hideNc && row.nc) return false;
+      if (prefs.hideWorthless && !(row.value > 0)) return false;
+      if (name && !row.name.toLowerCase().includes(name)) return false;
+      if (cat && !(row.cat || "").toLowerCase().includes(cat)) return false;
+      if (Number.isFinite(row.rarity)) {
+        if (row.rarity < prefs.rarityMin || row.rarity > prefs.rarityMax) return false;
+      }
+      if (prefs.minValue > 0 && !(row.value >= prefs.minValue)) return false;
+      return true;
+    });
+  }
+
+  // Nothing known sorts last whichever way the column is pointing: an unpriced
+  // item at the top of a list sorted by value would be the loudest thing in
+  // the table and the least informative.
+  function sortRows(rows) {
+    const key = prefs.sortBy;
+    const dir = prefs.reverse ? -1 : 1;
+    const text = key === "name" || key === "cat";
+    return rows.slice().sort((a, b) => {
+      if (text) {
+        const left = String(a[key] ?? "").toLowerCase();
+        const right = String(b[key] ?? "").toLowerCase();
+        return dir * left.localeCompare(right);
+      }
+      const left = a[key];
+      const right = b[key];
+      const hasLeft = Number.isFinite(left);
+      const hasRight = Number.isFinite(right);
+      if (!hasLeft && !hasRight) return 0;
+      if (!hasLeft) return 1;
+      if (!hasRight) return -1;
+      return dir * (right - left);
+    });
+  }
+
+  function sumRows(rows) {
+    return rows.reduce(
+      (acc, row) => {
+        acc.qty += row.qty;
+        acc.value += row.stackValue || 0;
+        acc.cc += row.stackCc || 0;
+        if (!row.known) acc.unknown += 1;
+        return acc;
+      },
+      { qty: 0, value: 0, cc: 0, unknown: 0 }
+    );
+  }
+
+  const COLUMNS = [
+    { key: "name", label: "Item" },
+    { key: "rarity", label: "r", num: true },
+    { key: "qty", label: "Qty", num: true },
+    { key: "value", label: "NP", num: true },
+    { key: "stackValue", label: "Stack NP", num: true },
+    { key: "cc", label: "Pts", num: true },
+    { key: "stackCc", label: "Stack pts", num: true },
+    { key: "cat", label: "Type" },
+    { key: "ncMin", label: "NC min", num: true, nc: true },
+    { key: null, label: "Links" },
+  ];
+
+  const shownColumns = () => COLUMNS.filter((col) => !(col.nc && prefs.hideNc));
+
+  function cellText(row, col) {
+    if (col.key === "name") return row.name;
+    if (col.key === "cat") return row.cat || "—";
+    const value = row[col.key];
+    return Number.isFinite(value) ? intl.format(value) : "—";
+  }
+
+  function linksFor(row) {
+    const wrap = el("span", "npsdb-links");
+
+    const drop = el("button", "npsdb-drop", "×");
+    drop.type = "button";
+    drop.title = "Forget this item (it is gone from the SDB)";
+    drop.addEventListener("click", () => {
+      forgetItems([row.id]);
+      renderSheet();
+    });
+    wrap.appendChild(drop);
+
+    const idb = link(`${ITEMDB}/item/${slugOf(row)}${UTM}`, "");
+    idb.title = "itemdb";
+    const logo = document.createElement("img");
+    logo.src = `${ITEMDB}/logo_icon.svg`;
+    logo.alt = "itemdb";
+    idb.appendChild(logo);
+    wrap.appendChild(idb);
+
+    const tp = link(
+      `/island/tradingpost.phtml?type=browse&criteria=item_exact&search_string=${plus(row.name)}`,
+      ""
+    );
+    tp.title = "Trading Post";
+    const tpImg = document.createElement("img");
+    tpImg.src = `${IMG_HOST}/themes/h5/basic/images/tradingpost-icon.png`;
+    tpImg.alt = "TP";
+    tp.appendChild(tpImg);
+    wrap.appendChild(tp);
+
+    if (canSSW(row.name)) {
+      const ssw = el("button", "npsdb-drop");
+      ssw.type = "button";
+      ssw.title = "Super Shop Wizard";
+      const sswImg = document.createElement("img");
+      sswImg.src = `${IMG_HOST}/premium/shopwizard/ssw-icon.svg`;
+      sswImg.alt = "SSW";
+      ssw.appendChild(sswImg);
+      ssw.addEventListener("click", () => openSSW(row.name));
+      wrap.appendChild(ssw);
+    } else {
+      const sw = link(`/shops/wizard.phtml?string=${plus(row.name)}`, "");
+      sw.title = "Shop Wizard";
+      const swImg = document.createElement("img");
+      swImg.src = `${IMG_HOST}/themes/h5/basic/images/shopwizard-icon.png`;
+      swImg.alt = "SW";
+      sw.appendChild(swImg);
+      wrap.appendChild(sw);
+    }
+
+    return wrap;
+  }
+
+  // ------------------------------------------------------------ its controls
+
+  let sheet = null;
+  let elControls = null;
+  let elSummary = null;
+  let elTable = null;
+
+  function ctl(label) {
+    const wrap = el("label", "npsdb-ctl");
+    if (label) wrap.appendChild(el("span", null, label));
+    return wrap;
+  }
+
+  // The two selects that a column header can also change, kept so a click on
+  // the header moves the dropdown with it rather than leaving the controls
+  // describing a sort the table is no longer in.
+  const synced = {};
+
+  function pick(label, key, options) {
+    const wrap = ctl(label);
+    const select = document.createElement("select");
+    synced[key] = select;
+    for (const [value, text] of options) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = text;
+      select.appendChild(option);
+    }
+    select.value = String(prefs[key]);
+    select.addEventListener("change", () => setPref(key, select.value === "true" ? true : select.value === "false" ? false : select.value));
+    wrap.appendChild(select);
+    return wrap;
+  }
+
+  function number(label, key, width) {
+    const wrap = ctl(label);
+    const input = document.createElement("input");
+    input.type = "number";
+    input.value = String(prefs[key]);
+    if (width) input.style.width = width;
+    input.addEventListener("change", () => setPref(key, Number(input.value) || 0));
+    wrap.appendChild(input);
+    return wrap;
+  }
+
+  function text(label, key, placeholder) {
+    const wrap = ctl(label);
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = prefs[key];
+    input.placeholder = placeholder || "";
+    // On a pause rather than on a keystroke: the table is redrawn whole, and
+    // redrawing it per letter is the one thing here that could feel slow.
+    let timer = 0;
+    input.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => setPref(key, input.value), 250);
+    });
+    wrap.appendChild(input);
+    return wrap;
+  }
+
+  function tick(label, key) {
+    const wrap = ctl(null);
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = !!prefs[key];
+    input.addEventListener("change", () => setPref(key, input.checked));
+    wrap.appendChild(input);
+    wrap.appendChild(el("span", null, label));
+    return wrap;
+  }
+
+  function buildSheet() {
+    sheet = el("div");
+    sheet.id = "npsdb-sheet";
+    sheet.hidden = !prefs.open;
+
+    elControls = el("div");
+    elControls.id = "npsdb-controls";
+    elControls.appendChild(
+      pick("Sort by", "sortBy", [
+        ["stackValue", "Stack NP"],
+        ["value", "NP each"],
+        ["stackCc", "Stack donation pts"],
+        ["cc", "Donation pts each"],
+        ["qty", "Quantity"],
+        ["rarity", "Rarity"],
+        ["ncMin", "NC value"],
+        ["name", "Name"],
+        ["cat", "Type"],
+      ])
+    );
+    elControls.appendChild(
+      pick("Order", "reverse", [["false", "High to low"], ["true", "Low to high"]])
+    );
+    elControls.appendChild(number("Rows", "top"));
+    elControls.appendChild(text("Name", "name", "nerkmid"));
+    elControls.appendChild(text("Type", "cat", "book"));
+    elControls.appendChild(number("Rarity", "rarityMin"));
+    elControls.appendChild(number("to", "rarityMax"));
+    elControls.appendChild(number("Min NP", "minValue", "80px"));
+    elControls.appendChild(tick("Hide NC", "hideNc"));
+    elControls.appendChild(tick("Hide unpriced", "hideWorthless"));
+    elControls.appendChild(tick("Hide totals", "hideTotals"));
+
+    const copy = el("button", null, "Copy");
+    copy.type = "button";
+    copy.id = "npsdb-more";
+    copy.title = "Copies the rows below as tab-separated text, for a spreadsheet";
+    copy.addEventListener("click", () => copyRows(copy));
+    elControls.appendChild(copy);
+
+    elSummary = el("div");
+    elSummary.id = "npsdb-sum";
+
+    elTable = el("table");
+    elTable.id = "npsdb-table";
+
+    sheet.appendChild(elControls);
+    sheet.appendChild(elSummary);
+    sheet.appendChild(elTable);
+    return sheet;
+  }
+
+  function renderSheet() {
+    if (!sheet || sheet.hidden) return;
+
+    for (const [key, select] of Object.entries(synced)) {
+      const want = String(prefs[key]);
+      if (select.value !== want) select.value = want;
+    }
+
+    const all = breakdownRows();
+    const rows = sortRows(filterRows(all));
+    const shown = rows.slice(0, Math.max(1, prefs.top));
+    const whole = sumRows(all);
+    const picked = sumRows(rows);
+    const here = sumRows(shown);
+    const mask = (n) => (prefs.hideTotals ? "••••••" : intl.format(n));
+
+    elSummary.textContent = "";
+    const stat = (label, value) => {
+      const span = el("span", null, `${label} `);
+      span.appendChild(el("b", null, value));
+      elSummary.appendChild(span);
+    };
+    stat("Items logged", intl.format(all.length));
+    stat("Priced", intl.format(all.length - whole.unknown));
+    stat("Quantity", intl.format(whole.qty));
+    stat("Whole SDB", `${mask(whole.value)} NP`);
+    stat("Donation pts", mask(whole.cc));
+    if (rows.length !== all.length) stat("Filtered to", `${mask(picked.value)} NP`);
+    stat(`Top ${shown.length}`, `${mask(here.value)} NP`);
+
+    elTable.textContent = "";
+    if (!all.length) {
+      elTable.appendChild(
+        el(
+          "caption",
+          null,
+          "Nothing logged yet. Open a page of the SDB, or press Re-scan Full SDB to walk the lot."
+        )
+      );
+      return;
+    }
+
+    const cols = shownColumns();
+    const head = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const col of cols) {
+      const th = el("th", null, col.label);
+      if (col.key) {
+        th.title = `Sort by ${col.label}`;
+        if (prefs.sortBy === col.key) th.dataset.dir = prefs.reverse ? " ↑" : " ↓";
+        th.addEventListener("click", () => {
+          if (prefs.sortBy === col.key) setPref("reverse", !prefs.reverse);
+          else setPref("sortBy", col.key);
+        });
+      } else {
+        th.style.cursor = "default";
+      }
+      headRow.appendChild(th);
+    }
+    head.appendChild(headRow);
+    elTable.appendChild(head);
+
+    const body = document.createElement("tbody");
+    for (const row of shown) {
+      const tr = document.createElement("tr");
+      for (const col of cols) {
+        const td = document.createElement("td");
+        if (col.num) td.className = "n";
+        if (col.key === "name") {
+          // To the SDB's own search for that item, which is where you would
+          // go next with a row you have decided something about.
+          td.appendChild(link(`/safetydeposit.phtml?category=0&obj_name=${plus(row.name)}`, row.name));
+        } else if (col.key === null) {
+          td.appendChild(linksFor(row));
+        } else {
+          td.textContent = cellText(row, col);
+        }
+        tr.appendChild(td);
+      }
+      body.appendChild(tr);
+    }
+    elTable.appendChild(body);
+  }
+
+  // Tab separated, which is what a spreadsheet takes from the clipboard
+  // without being asked anything. The links column is left out: it is four
+  // icons and no text.
+  async function copyRows(button) {
+    const cols = shownColumns().filter((col) => col.key !== null);
+    const rows = sortRows(filterRows(breakdownRows())).slice(0, Math.max(1, prefs.top));
+    const lines = [cols.map((col) => col.label).join("\t")];
+    for (const row of rows) {
+      lines.push(cols.map((col) => cellText(row, col)).join("\t"));
+    }
+    const said = button.textContent;
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      button.textContent = "Copied";
+    } catch (err) {
+      console.warn(`${TAG} could not reach the clipboard`, err);
+      button.textContent = "Blocked";
+    }
+    setTimeout(() => {
+      button.textContent = said;
+    }, 2500);
+  }
+
   // ------------------------------------------------------------------- the start
 
   // Rows can be a moment behind their data; eight seconds of looking, a fifth
@@ -1636,6 +2389,7 @@
       priceOnScreen();
     }, 4000);
 
+    renderSheet();
     setInterval(keepUp, 1500);
   }
 
