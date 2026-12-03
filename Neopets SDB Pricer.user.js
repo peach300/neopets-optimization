@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      3.4
+// @version      3.5
 // @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a price on every row, a total for the page, a button that walks the whole SDB and totals it, and a sortable breakdown of every item you own with NP and donation-point values. It reads and prices; it moves nothing.
 // @author       Austin Ryder
 // @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2) - the prices, their wording, and the API this is built on
@@ -1302,13 +1302,23 @@
   // It is also what answers Stop promptly: a walk that is between pages is
   // sitting in here, so both halves check the run's own token rather than
   // assuming they are still wanted.
-  function drawnWait(ms) {
+  // How far along the whole walk is, which is what the track shows once the
+  // SDB has said how many pages it has. Before that there is no fraction to
+  // draw, and the wait drains it instead.
+  function setProgress(done, total) {
+    if (!elFill) return;
+    const part = total > 0 ? Math.max(0, Math.min(1, done / total)) : 0;
+    elFill.style.transform = `scaleX(${part.toFixed(4)})`;
+  }
+
+  function drawnWait(ms, animate = true) {
     return new Promise((resolve) => {
       const started = Date.now();
       const token = runToken;
       let frame = 0;
 
       function draw() {
+        if (!animate) return;
         frame = 0;
         if (token !== runToken) {
           elFill.style.transform = "scaleX(0)";
@@ -1322,7 +1332,7 @@
 
       setTimeout(() => {
         if (frame) cancelAnimationFrame(frame);
-        elFill.style.transform = "scaleX(0)";
+        if (animate) elFill.style.transform = "scaleX(0)";
         resolve();
       }, ms);
     });
@@ -1729,6 +1739,11 @@
     // How many pages the SDB says it has, once it has said so. Until then the
     // walk is going until something stops it, which is what the note shows.
     let says = 0;
+    // What the walk has priced so far, and whether every page's prices came
+    // back. Both used to be worked out after the last page; they are kept as
+    // the walk goes now, because the whole point is that the figures move.
+    let running = 0;
+    let pricedAll = true;
 
     // A page that never answers would otherwise hold the walk open with no
     // sign of it: the button would read "Stop (page 4 of 21)" for the rest of
@@ -1794,7 +1809,42 @@
       if (i === 0 && got.items.length) perPage = got.items.length;
       if (got.pages) says = got.pages;
       if (got.guessed) guessed = true;
-      for (const it of got.items) seen.set(it.id, Math.max(seen.get(it.id) || 0, it.qty));
+      const fresh = [];
+      for (const it of got.items) {
+        if (!seen.has(it.id)) fresh.push(it.id);
+        seen.set(it.id, Math.max(seen.get(it.id) || 0, it.qty));
+      }
+
+      // Priced here rather than at the end, so the figures move while the
+      // walk runs instead of everything arriving at once two minutes later.
+      // It is the same number of items either way - itemdb counts items, not
+      // requests - and a page's worth is already about half a chunk.
+      for (let at = 0; at < fresh.length && token === runToken; at += CONFIG.CHUNK) {
+        try {
+          const prices = await fetchPrices(fresh.slice(at, at + CONFIG.CHUNK));
+          for (const [id, item] of Object.entries(prices)) cachePut(id, item);
+        } catch (err) {
+          trouble = err.message;
+          pricedAll = false;
+          break;
+        }
+      }
+      if (trouble) break;
+      if (token !== runToken) break;
+      cacheSave();
+
+      // And now everything on screen can move: the running total, the item
+      // count, the breakdown's rows, and the track.
+      running = 0;
+      for (const [id, qty] of seen) running += rowValue(cached(id), qty);
+      setFigure(vSdb, running);
+      setNote(
+        `Page ${i + 1}${says ? ` of ${says}` : ""} \u2014 ${intl.format(seen.size)} items,`
+        + ` ${intl.format(running)} NP so far`,
+        "info"
+      );
+      setProgress(i + 1, says || i + 2);
+      renderSheet();
 
       if (seen.size >= CONFIG.MAX_ITEMS) break;
       // The SDB's own count of its pages, where it gives one: the walk ends
@@ -1808,30 +1858,12 @@
         ended = true;
         break;
       }
-      await drawnWait(waitSpan());
+      // The track is showing how far through the SDB the walk is, so the
+      // wait does not also drain it; where the SDB has not said how many
+      // pages it has, there is no fraction to show and the wait draws it.
+      await drawnWait(waitSpan(), !says);
     }
 
-    // Pricing, in chunks, and only for a walk still wanted. A Stop means no
-    // more requests of any kind - the point of the button is that the asking
-    // stops - so what has been collected is left unpriced and the cache keeps
-    // whatever it already had.
-    const ids = [...seen.keys()];
-    let pricedAll = ids.length > 0;
-    for (let i = 0; i < ids.length && token === runToken && !trouble; i += CONFIG.CHUNK) {
-      const slice = ids.slice(i, i + CONFIG.CHUNK);
-      progress = `pricing ${intl.format(Math.min(i + slice.length, ids.length))} of ${intl.format(ids.length)}`;
-      render();
-      setNote(`Pricing ${intl.format(Math.min(i + slice.length, ids.length))} of ${intl.format(ids.length)}\u2026`, "info");
-      try {
-        const got = await fetchPrices(slice);
-        for (const [id, item] of Object.entries(got)) cachePut(id, item);
-      } catch (err) {
-        trouble = err.message;
-        pricedAll = false;
-        break;
-      }
-      if (i + CONFIG.CHUNK < ids.length) await drawnWait(waitSpan());
-    }
     cacheSave();
 
     if (token !== runToken) return;
@@ -1843,10 +1875,15 @@
       if (!rec) unpriced += 1;
       total += rowValue(rec, qty);
     }
+    running = total;
 
     walking = false;
     progress = "";
-    elFill.style.transform = "scaleX(0)";
+    // Left full where the walk ran to the end, cleared where it did not: the
+    // bar is the last thing still saying what happened once the note has
+    // been read and forgotten.
+    if (trouble || empty || stuck) elFill.style.transform = "scaleX(0)";
+    else setProgress(1, 1);
 
     if (trouble) {
       setNote(trouble, "warn");
@@ -1879,7 +1916,7 @@
       // that stopped on a cap, or on a page that would not turn, is a part of
       // it, and saving a part as the whole would have the panel quoting it
       // back for days.
-      if (ended && pricedAll) {
+      if (ended && pricedAll && seen.size) {
         writeJSON(SCAN_KEY, {
           at: Date.now(), pages, items: seen.size, total, guessed, pool: feed?.pool || "",
         });
