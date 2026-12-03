@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      3.0
+// @version      3.1
 // @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a price on every row, a total for the page, a button that walks the whole SDB and totals it, and a sortable breakdown of every item you own with NP and donation-point values. It reads and prices; it moves nothing.
 // @author       Austin Ryder
 // @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2) - the prices, their wording, and the API this is built on
@@ -886,12 +886,23 @@
     #npsdb-head {
       display: flex !important; align-items: center !important;
       gap: 7px !important; padding: 4px 10px !important;
+      cursor: pointer !important;
       background: linear-gradient(#5b9bd9, #2367B5) !important;
       border-bottom: 1px solid #27486d !important;
       color: #fff !important; font: 13pt/1.15 ${CAFETERIA} !important;
       user-select: none !important;
     }
     #npsdb-title { flex: 1 1 auto !important; }
+    /* The chevron points down while the breakdown is shut and up once it is
+       open, turning rather than being swapped for a second shape. */
+    #npsdb-chev {
+      flex: none !important; display: flex !important; align-items: center !important;
+      color: #fff !important; opacity: 0.9 !important;
+      transition: transform 0.18s ease !important;
+    }
+    #npsdb-bar[data-open="1"] #npsdb-chev { transform: rotate(180deg) !important; }
+    #npsdb-head:hover #npsdb-chev { opacity: 1 !important; }
+    #npsdb-chev svg { display: block !important; }
     #npsdb-dot {
       flex: none !important; width: 8px !important; height: 8px !important;
       border-radius: 50% !important; border: 1px solid #fff !important;
@@ -977,9 +988,8 @@
                   inset 0 2px 0 1px rgba(253,249,220,1),
                   0 0 0 2px rgba(0,0,0,1) !important;
     }
-    /* The second button in the bar - the one that opens the breakdown - is
-       the same control a size down, which is the house small button. */
-    #npsdb-more {
+    /* The house small button, which the breakdown's Copy uses. */
+    .npsdb-mini {
       flex: none !important; cursor: pointer !important;
       margin: 0 !important; padding: 2px 10px 5px !important;
       font: 9pt/1.1 ${CAFETERIA} !important; color: #363636 !important;
@@ -991,7 +1001,7 @@
                   inset 0 2px 0 1px rgba(253,249,220,1),
                   0 0 0 2px rgba(0,0,0,1) !important;
     }
-    #npsdb-more:hover, #npsdb-more:focus {
+    .npsdb-mini:hover, .npsdb-mini:focus {
       background: linear-gradient(#ffff54, #ffd328) !important;
     }
 
@@ -1119,23 +1129,31 @@
     return v;
   }
 
-  // Above the SDB's own app rather than inside it. The table is drawn by the
-  // page's own framework, which owns every node under it and will throw away
-  // anything of ours that it finds there the next time it redraws a row; the
-  // element before that root is nobody's but ours.
-  function anchor() {
-    return (
-      document.getElementById("sdb-vue-app") ||
-      document.querySelector(".sdb-header-bar") ||
-      document.querySelector(SEL.table) ||
-      document.body
-    );
-  }
+  // Under the SDB's own description - "Your Safety Deposit Box holds items you
+  // want to keep safe..." - which is where the page stops explaining itself
+  // and starts being a table, and so the place a thing about the table
+  // belongs.
+  //
+  // That paragraph is inside the page's own framework, which owns every node
+  // under it and throws away anything of ours when it redraws. The header is
+  // the one part it never redraws - nothing in it is bound to anything that
+  // changes - so the bar survives there, and keepUp puts it back if a rewrite
+  // ever does take it. Where the paragraph is missing the bar goes above the
+  // app root instead, which is nobody's but ours.
+  const SEL_DESC = ".sdb-header-description";
 
   function place() {
-    const where = anchor();
-    if (where === document.body || !where.parentNode) where.appendChild(bar);
-    else where.parentNode.insertBefore(bar, where);
+    const under = document.querySelector(SEL_DESC);
+    if (under) {
+      under.insertAdjacentElement("afterend", bar);
+      return;
+    }
+    const before =
+      document.getElementById("sdb-vue-app") ||
+      document.querySelector(".sdb-header-bar") ||
+      document.querySelector(SEL.table);
+    if (before?.parentNode) before.parentNode.insertBefore(bar, before);
+    else (document.body || document.documentElement).appendChild(bar);
   }
 
   function build() {
@@ -1144,14 +1162,45 @@
     bar = el("div");
     bar.id = "npsdb-bar";
 
+    // The whole head is the control: click anywhere along it to open or shut
+    // the breakdown. A header that is a button needs to say so, hence the
+    // role, the tab stop and the keyboard handler - and the chevron, which is
+    // the only part of it that tells you which way it will go.
     const head = el("div");
     head.id = "npsdb-head";
+    head.setAttribute("role", "button");
+    head.tabIndex = 0;
+    head.setAttribute("aria-expanded", prefs.open ? "true" : "false");
+    head.title = "Show or hide the breakdown of everything in your SDB";
+
     const dot = el("span");
     dot.id = "npsdb-dot";
     const title = el("span", null, "SDB Pricer");
     title.id = "npsdb-title";
+
+    const chev = el("span");
+    chev.id = "npsdb-chev";
+    // Font Awesome's chevron, drawn rather than fetched. The house style's
+    // reason holds here as much as anywhere: a stylesheet and a webfont on
+    // every page of the SDB, for one arrow, is a poor trade, and a font that
+    // arrives late or 404s leaves a box where the arrow was. The path is a
+    // plain two-stroke chevron at the same weight, and it turns rather than
+    // being swapped for a second icon.
+    chev.innerHTML =
+      '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">'
+      + '<path d="M3.5 6 L8 10.5 L12.5 6" fill="none" stroke="currentColor"'
+      + ' stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
     head.appendChild(dot);
     head.appendChild(title);
+    head.appendChild(chev);
+    head.addEventListener("click", toggleSheet);
+    head.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        toggleSheet();
+      }
+    });
     bar.appendChild(head);
 
     const body = el("div");
@@ -1172,18 +1221,6 @@
     elNote.id = "npsdb-note";
     body.appendChild(elNote);
 
-    const more = el("button", null, "Breakdown");
-    more.id = "npsdb-more";
-    more.type = "button";
-    more.title = "Every item this script has seen, with what it is worth";
-    more.addEventListener("click", () => {
-      prefs.open = !prefs.open;
-      writeJSON(PREFS_KEY, prefs);
-      sheet.hidden = !prefs.open;
-      renderSheet();
-    });
-    body.appendChild(more);
-
     btn = el("button");
     btn.id = "npsdb-btn";
     btn.type = "button";
@@ -1192,10 +1229,20 @@
 
     bar.appendChild(body);
     bar.appendChild(buildSheet());
+    bar.dataset.open = prefs.open ? "1" : "0";
     place();
   }
 
   // The figure in full, where the corner panel would have had to shorten it.
+  function toggleSheet() {
+    prefs.open = !prefs.open;
+    writeJSON(PREFS_KEY, prefs);
+    sheet.hidden = !prefs.open;
+    bar.dataset.open = prefs.open ? "1" : "0";
+    bar.querySelector("#npsdb-head")?.setAttribute("aria-expanded", prefs.open ? "true" : "false");
+    renderSheet();
+  }
+
   function setFigure(v, total) {
     if (!Number.isFinite(total)) {
       v.textContent = "—";
@@ -1216,7 +1263,7 @@
   function render() {
     if (!bar) build();
     bar.dataset.running = walking ? "1" : "0";
-    btn.textContent = walking ? "Stop" : "Re-scan Full SDB";
+    btn.textContent = walking ? "Stop" : "Scan Full SDB";
     btn.title = walking
       ? "Stops the walk after the page in hand"
       : "Walks every page of the SDB, a few seconds apart, and prices the lot";
@@ -2220,9 +2267,8 @@
     elControls.appendChild(tick("Hide unpriced", "hideWorthless"));
     elControls.appendChild(tick("Hide totals", "hideTotals"));
 
-    const copy = el("button", null, "Copy");
+    const copy = el("button", "npsdb-mini", "Copy");
     copy.type = "button";
-    copy.id = "npsdb-more";
     copy.title = "Copies the rows below as tab-separated text, for a spreadsheet";
     copy.addEventListener("click", () => copyRows(copy));
     elControls.appendChild(copy);
