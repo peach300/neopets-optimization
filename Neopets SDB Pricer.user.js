@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      1.0
+// @version      1.1
 // @description  Prices your Safety Deposit Box from itemdb: a market price on every row, a total for the page, and a button that walks the whole box page by page and totals it. It reads and prices; it moves nothing.
 // @author       Austin Ryder
 // @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2); this is a restyled, self-contained fork that adds the whole-box re-scan
@@ -88,6 +88,40 @@
 // fetching safetydeposit.phtml?offset=N and reading the ids out of the markup,
 // where quantities are a guess and the panel says so.
 //
+// WHAT THE REAL BOX TURNED OUT TO BE
+//
+// The watcher found it on the first load, which is the whole point of doing it
+// this way, and what it found is written here as a record rather than as
+// something the code depends on. The SDB is a Vue app; its table comes from
+// POST /np-templates/ajax/safetydeposit/get-items.php with a JSON body
+// carrying page, per_page, search, category, sort, the rarity range,
+// view_filter and the page's _ref_ck token, and it answers with
+// data.items plus a data.pagination holding total_items, total_qty and
+// total_pages. The page knob is "page", counting from 1 - found by name, as
+// described above, with no part of that url or body spelled out in the walk.
+//
+// Three things follow from having seen it.
+//
+// The walk asks for bigger pages. The body carries per_page, the page's own
+// dropdown offers up to 150, and the server keeps its own allow-list - so the
+// walk sets it to 150 and a box that is 103 pages of thirty becomes 21 pages.
+// A server that refuses the size just sends its own, and the stride is taken
+// from what comes back rather than from what was asked for.
+//
+// It stops when the box says it has. total_pages is read from the reply, so
+// the walk ends on the last page instead of on a page that repeats.
+//
+// And the walk inherits the NP/NC tab, because view_filter is part of the
+// request being replayed. The panel says which pool a figure covers rather
+// than calling one pool's total the whole box.
+//
+// RUNNING IT BESIDE itemdb's OWN
+//
+// Don't. They do the same job on the same rows: both would price every line
+// and both would want the header's total, and the ids here are prefixed so
+// that the two cannot quietly overwrite each other's figure while they do it.
+// Turn itemdb's off in Tampermonkey and use one or the other.
+//
 // SCOPE, and the ground rule
 //
 // The README's rule is that a script may change what you see, never what you
@@ -127,14 +161,21 @@
     // a sixty-page box is minutes rather than an afternoon.
     PAGE_MIN_SECONDS: 2,
     PAGE_MAX_SECONDS: 6,
-    // How many pages a walk will read before it stops on its own. The box
-    // holds 1,000 items at 30 a page, so 40 pages covers a full box with room
-    // to spare; the cap is there for a page parameter that does nothing, which
-    // would otherwise be read for ever.
-    MAX_PAGES: 60,
-    // And the same guard counted in items, for a layout that pages in
-    // hundreds rather than thirties.
-    MAX_ITEMS: 20000,
+    // Ask for this many items a page while walking, where the request has a
+    // page size in it to change. 150 is the largest the SDB's own dropdown
+    // offers, and the server keeps an allow-list of its own, so a size it
+    // dislikes simply comes back as whatever it would rather send. A real box
+    // of three thousand items is 21 pages at this size and 103 at thirty,
+    // which is the difference between a minute and seven.
+    WALK_PER_PAGE: 150,
+    // How many pages a walk will read before it stops on its own. A walk
+    // normally ends because the box said how many pages it has, or because a
+    // page came back short; this is the backstop for a page parameter that
+    // does nothing. 200 rather than 60: a box of several thousand items paged
+    // in thirties is past a hundred pages on its own.
+    MAX_PAGES: 200,
+    // And the same guard counted in items.
+    MAX_ITEMS: 30000,
     // Item ids per request to itemdb. Their API takes a list; 300 keeps a full
     // box to four requests without sending a URL-length-sized body.
     CHUNK: 300,
@@ -279,9 +320,9 @@
   const API_SAYS = {
     0: "Could not reach itemdb. Check the connection and try again.",
     400: "itemdb refused the request as malformed.",
-    401: "itemdb would not accept the request — see itemdb.com.br/tools/troubleshooting.",
+    401: "itemdb would not accept the request \u2014 see itemdb.com.br/tools/troubleshooting.",
     403: "itemdb would not allow the request.",
-    404: "itemdb has no such endpoint any more — this script needs updating.",
+    404: "itemdb has no such endpoint any more \u2014 this script needs updating.",
     429: "itemdb is rate limiting. Wait a few minutes and try again.",
     500: "itemdb had a problem at its end. Try again in a moment.",
   };
@@ -332,16 +373,26 @@
   }
 
   // How many of the item this row is. The feed says so outright and that is
-  // what is used wherever a feed has been seen; this is the fallback for a
-  // page read out of its own markup, where the quantity is a bare number in a
-  // cell of its own and there is nothing to tell it from any other number
-  // except that no other cell holds one. A wrong quantity here inflates or
-  // deflates a total, so the panel says when quantities were guessed.
+  // what is used wherever a feed has been seen; this is for a page read out of
+  // its own markup.
+  //
+  // The SDB prints the figure twice - as a bare number in the quantity cell,
+  // and as "Qty: N" in the item cell for the narrow layout - and both are
+  // read, in that order. The last resort is a cell whose whole text is a
+  // number, which was the only rule here until the real page showed that the
+  // quantity cell also holds a button: "1Remove 1" is not a number, and every
+  // stack was being counted as one.
   function rowQtyFromMarkup(row) {
-    const cells = Array.from(row.querySelectorAll("td"));
-    for (const cell of cells.reverse()) {
-      const said = cell.textContent.trim();
-      if (/^\d{1,5}$/.test(said)) return Number(said);
+    const printed = row.querySelector(".sdb-qty-num");
+    if (printed && /^\d{1,5}$/.test(printed.textContent.trim())) {
+      return Number(printed.textContent.trim());
+    }
+    const narrow = row.querySelector(".sdb-item-qty-mobile");
+    const said = narrow?.textContent.match(/(\d{1,5})/);
+    if (said) return Number(said[1]);
+    for (const cell of Array.from(row.querySelectorAll("td")).reverse()) {
+      const text = cell.textContent.trim();
+      if (/^\d{1,5}$/.test(text)) return Number(text);
     }
     return 1;
   }
@@ -384,7 +435,7 @@
 
     if (!item) {
       wrap.appendChild(link(`${ITEMDB}/contribute${UTM}`, "Not found"));
-      wrap.appendChild(missingInfo("itemdb has no record of this item — how to help"));
+      wrap.appendChild(missingInfo("itemdb has no record of this item \u2014 how to help"));
       return wrap;
     }
 
@@ -431,7 +482,7 @@
     }
 
     if (item.flags?.includes("missingInfo")) {
-      wrap.appendChild(missingInfo("itemdb needs info about this item — how to help"));
+      wrap.appendChild(missingInfo("itemdb needs info about this item \u2014 how to help"));
     }
 
     return wrap;
@@ -461,13 +512,17 @@
     const totals = document.querySelector(SEL.totals);
     if (!totals) return;
 
-    let chip = document.getElementById("idb-sdb-total");
+    // Prefixed, where the original uses "idb-sdb-total": if both scripts are
+    // installed the first one to run would otherwise find the other's chip,
+    // decide it was its own, and the two would overwrite one figure between
+    // them. See the header - run one or the other.
+    let chip = document.getElementById("npsdb-total");
     if (!chip) {
       const divider = el("span", "sdb-header-divider");
       divider.setAttribute("aria-hidden", "true");
       totals.appendChild(divider);
       chip = el("span", null, "");
-      chip.id = "idb-sdb-total";
+      chip.id = "npsdb-total";
       totals.appendChild(chip);
     }
     chip.textContent = "";
@@ -478,7 +533,7 @@
   function showError(message) {
     clearError();
     const box = el("div", "idb-error");
-    box.id = "idb-sdb-error";
+    box.id = "npsdb-error";
     box.appendChild(el("strong", null, "SDB Pricer"));
     box.appendChild(el("div", null, message));
     const bar = document.querySelector(SEL.bar) || document.querySelector(SEL.table);
@@ -487,7 +542,7 @@
   }
 
   function clearError() {
-    document.getElementById("idb-sdb-error")?.remove();
+    document.getElementById("npsdb-error")?.remove();
   }
 
   // ------------------------------------------------------------------- the styles
@@ -549,8 +604,8 @@
       font: 10px/1.35 ${MUSEO} !important;
     }
     .idb-sub .idb-link { color: #4a5a6a !important; }
-    #idb-sdb-total { font: 12px/1.4 ${MUSEO} !important; color: #1b4f85 !important; }
-    #idb-sdb-total .idb-figure { color: #1b4f85 !important; }
+    #npsdb-total { font: 12px/1.4 ${MUSEO} !important; color: #1b4f85 !important; }
+    #npsdb-total .idb-figure { color: #1b4f85 !important; }
     .idb-error {
       margin: 10px auto !important; padding: 6px 10px !important;
       max-width: 520px !important; text-align: center !important;
@@ -713,7 +768,7 @@
   // reading 1.23b that is actually worth 1.2299b has been flattered once
   // already by every price in it being a guess.
   function compact(n) {
-    if (!Number.isFinite(n)) return "—";
+    if (!Number.isFinite(n)) return "\u2014";
     if (n >= 1e9) return `${Math.floor(n / 1e7) / 100}b`;
     if (n >= 1e6) return `${Math.floor(n / 1e4) / 100}m`;
     if (n >= 1e4) return `${Math.floor(n / 100) / 10}k`;
@@ -741,7 +796,7 @@
     const row = el("div", "npsdb-row");
     const k = el("span", "k", label);
     if (hint) k.title = hint;
-    const v = el("span", "v", "—");
+    const v = el("span", "v", "\u2014");
     row.appendChild(k);
     row.appendChild(v);
     parent.appendChild(row);
@@ -794,7 +849,7 @@
 
   function setFigure(v, total) {
     if (!Number.isFinite(total)) {
-      v.textContent = "—";
+      v.textContent = "\u2014";
       v.title = "";
       return;
     }
@@ -864,6 +919,13 @@
 
   const PAGE_KEYS = ["page", "pg", "p", "pageno", "page_number", "pagenumber"];
   const OFFSET_KEYS = ["offset", "start", "skip", "from", "first"];
+  // How many items a page holds, where the request says so. Changing this is
+  // what makes a walk of a large box bearable - see CONFIG.WALK_PER_PAGE.
+  const SIZE_KEYS = ["per_page", "perPage", "page_size", "pageSize", "limit", "count"];
+  // Which pool of items the request is for, where it says. The SDB's NP/NC
+  // tabs are a parameter on its own request, so a replay inherits the tab you
+  // were looking at, and a figure from that walk covers that pool only.
+  const POOL_KEYS = ["view_filter", "viewFilter", "pool", "type"];
 
   let feed = null;
 
@@ -890,6 +952,40 @@
       }
     }
     return null;
+  }
+
+  function sizeKeyIn(obj) {
+    if (!obj || typeof obj !== "object") return null;
+    for (const name of SIZE_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(obj, name) && Number.isFinite(Number(obj[name]))) {
+        return name;
+      }
+    }
+    return null;
+  }
+
+  // "NP" / "NC", or "" where the request names no pool. Only ever used as a
+  // caption: nothing is decided by it.
+  function poolIn(body) {
+    if (typeof body !== "string" || !body.trim().startsWith("{")) return "";
+    try {
+      const parsed = JSON.parse(body);
+      for (const key of POOL_KEYS) {
+        const said = String(parsed[key] ?? "").toLowerCase();
+        if (said === "np" || said === "nc") return said.toUpperCase();
+      }
+    } catch {
+      /* not JSON */
+    }
+    return "";
+  }
+
+  // How many pages the box says it has, where it says. A walk that knows this
+  // stops on the last page instead of on the first page that repeats.
+  function pagesIn(data) {
+    const where = data?.data?.pagination || data?.pagination || data?.meta || data;
+    const said = Number(where?.total_pages ?? where?.totalPages ?? where?.pages);
+    return Number.isFinite(said) && said > 0 ? said : 0;
   }
 
   function knobIn(obj) {
@@ -965,11 +1061,12 @@
       body: typeof req.body === "string" ? req.body : null,
       headers: req.headers || null,
       knob: findKnob(req.url, typeof req.body === "string" ? req.body : null),
+      pool: poolIn(typeof req.body === "string" ? req.body : null),
       perPage: count || 30,
     };
     console.info(
       `${TAG} the box's own item request is ${feed.method} ${feed.url.replace(/^https?:\/\/[^/]+/, "")}`
-      + ` — ${count} items a page, page knob ${feed.knob ? `${feed.knob.where} ${feed.knob.name} (${feed.knob.style}, from ${feed.knob.base})` : "not recognised"}`
+      + ` \u2014 ${count} items a page, page knob ${feed.knob ? `${feed.knob.where} ${feed.knob.name} (${feed.knob.style}, from ${feed.knob.base})` : "not recognised"}`
     );
   }
 
@@ -989,11 +1086,27 @@
     if (knob && knob.where === "query") {
       const u = new URL(url, location.origin);
       u.searchParams.set(knob.name, String(value));
+      // A bigger page where the request has a page size to change. The server
+      // is free to ignore it; the stride the walk uses comes from the reply.
+      if (CONFIG.WALK_PER_PAGE) {
+        for (const name of SIZE_KEYS) {
+          if (u.searchParams.has(name)) {
+            u.searchParams.set(name, String(CONFIG.WALK_PER_PAGE));
+            break;
+          }
+        }
+      }
       url = u.toString();
     } else if (knob && knob.where === "json") {
       const parsed = JSON.parse(body);
       const target = knob.path.length ? parsed[knob.path[0]] : parsed;
       target[knob.name] = value;
+      if (CONFIG.WALK_PER_PAGE) {
+        const beside = sizeKeyIn(target);
+        const atRoot = beside ? null : sizeKeyIn(parsed);
+        if (beside) target[beside] = CONFIG.WALK_PER_PAGE;
+        else if (atRoot) parsed[atRoot] = CONFIG.WALK_PER_PAGE;
+      }
       body = JSON.stringify(parsed);
     } else if (knob && knob.where === "form") {
       const form = new URLSearchParams(body);
@@ -1025,15 +1138,18 @@
       if (!res.ok) throw new Error(`the box answered ${res.status} for page ${index + 1}`);
       const data = await res.json();
       const items = itemsIn(data);
-      return { items: items || [], guessed: false };
+      return { items: items || [], guessed: false, pages: pagesIn(data) };
     }
 
-    // No feed: a box served as markup. offset is the parameter the SDB has
-    // always taken for this, and the page walked is this page with the offset
-    // moved - built from the url you are on rather than from a bare path, so
-    // a category or a sort in the address goes along with it instead of being
-    // quietly dropped halfway through a scan.
+    // No feed: a box served as markup. The page walked is this page with its
+    // page number moved - built from the url you are on rather than from a
+    // bare path, so a category or a sort in the address goes along with it
+    // instead of being quietly dropped halfway through a scan. "page" is what
+    // the SDB's own address uses; offset is sent alongside it for the older
+    // layout, which took that instead, and a page that reads neither sends
+    // back the same page and ends the walk.
     const url = new URL(location.href);
+    url.searchParams.set("page", String(index + 1));
     url.searchParams.set("offset", String(index * stride));
     const res = await realFetch(url.toString(), { credentials: "same-origin" });
     if (!res.ok) throw new Error(`the box answered ${res.status} for page ${index + 1}`);
@@ -1046,7 +1162,7 @@
       if (!id) continue;
       items.push({ id, qty: rowQtyFromMarkup(row) });
     }
-    return { items, guessed: items.length > 0 };
+    return { items, guessed: items.length > 0, pages: 0 };
   }
 
   // ------------------------------------------------------------- pricing the page
@@ -1148,10 +1264,13 @@
     let trouble = null;
     let stuck = false;
     let ended = false;
+    // How many pages the box says it has, once it has said so. Until then the
+    // walk is going until something stops it, which is what the note shows.
+    let says = 0;
 
     for (let i = 0; i < CONFIG.MAX_PAGES; i++) {
       if (token !== runToken) break;
-      setNote(`Reading page ${i + 1}…`, "info");
+      setNote(`Reading page ${i + 1}${says ? ` of ${says}` : ""}\u2026`, "info");
 
       let got;
       try {
@@ -1183,10 +1302,17 @@
       prints.add(print);
       pages += 1;
       if (i === 0 && got.items.length) perPage = got.items.length;
+      if (got.pages) says = got.pages;
       if (got.guessed) guessed = true;
       for (const it of got.items) seen.set(it.id, Math.max(seen.get(it.id) || 0, it.qty));
 
       if (seen.size >= CONFIG.MAX_ITEMS) break;
+      // The box's own count of its pages, where it gives one: the walk ends
+      // on the last page rather than on the first page to come back twice.
+      if (says && i + 1 >= says) {
+        ended = true;
+        break;
+      }
       // A short page is the last page: there is nothing after it to ask for.
       if (got.items.length < perPage) {
         ended = true;
@@ -1203,7 +1329,7 @@
     let pricedAll = ids.length > 0;
     for (let i = 0; i < ids.length && token === runToken && !trouble; i += CONFIG.CHUNK) {
       const slice = ids.slice(i, i + CONFIG.CHUNK);
-      setNote(`Pricing ${intl.format(Math.min(i + slice.length, ids.length))} of ${intl.format(ids.length)}…`, "info");
+      setNote(`Pricing ${intl.format(Math.min(i + slice.length, ids.length))} of ${intl.format(ids.length)}\u2026`, "info");
       try {
         const got = await fetchPrices(slice);
         for (const [id, item] of Object.entries(got)) cachePut(id, item);
@@ -1233,11 +1359,12 @@
       setNote(trouble, "warn");
     } else if (stuck) {
       setNote(
-        `Read one page of ${seen.size} items — the box would not turn the page.`,
+        `Read one page of ${seen.size} items \u2014 the box would not turn the page.`,
         "warn"
       );
     } else {
       const caveats = [];
+      if (feed?.pool) caveats.push(`${feed.pool} only`);
       if (guessed) caveats.push("quantities read off the markup");
       if (unpriced) caveats.push(`${intl.format(unpriced)} with no price`);
       setNote(
@@ -1251,7 +1378,9 @@
       // it, and saving a part as the whole would have the panel quoting it
       // back for days.
       if (ended && pricedAll) {
-        writeJSON(BOX_KEY, { at: Date.now(), pages, items: seen.size, total, guessed });
+        writeJSON(BOX_KEY, {
+          at: Date.now(), pages, items: seen.size, total, guessed, pool: feed?.pool || "",
+        });
       }
       console.info(`${TAG} walked ${pages} pages, ${seen.size} items, ${intl.format(total)} NP`);
     }
@@ -1405,7 +1534,9 @@
     if (box) {
       setFigure(vBox, box.total);
       setNote(
-        `${box.pages} page${box.pages === 1 ? "" : "s"}, ${intl.format(box.items)} items — ${ago(box.at)}`,
+        `${box.pages} page${box.pages === 1 ? "" : "s"}, ${intl.format(box.items)} items`
+        + (box.pool ? ` (${box.pool} only)` : "")
+        + ` \u2014 ${ago(box.at)}`,
         "info"
       );
     } else {
