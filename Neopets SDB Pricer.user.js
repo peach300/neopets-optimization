@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      3.1
+// @version      3.2
 // @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a price on every row, a total for the page, a button that walks the whole SDB and totals it, and a sortable breakdown of every item you own with NP and donation-point values. It reads and prices; it moves nothing.
 // @author       Austin Ryder
 // @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2) - the prices, their wording, and the API this is built on
@@ -417,6 +417,7 @@
     minValue: 0,
     hideNc: true,
     hideWorthless: true,
+    hidePts: false,
     hideTotals: false,
     open: false,
   };
@@ -1004,6 +1005,13 @@
     .npsdb-mini:hover, .npsdb-mini:focus {
       background: linear-gradient(#ffff54, #ffd328) !important;
     }
+    /* Pushed to the right-hand end of the figures rather than sitting among
+       them: it is the only thing on that line that does something. */
+    #npsdb-copy {
+      margin-left: auto !important;
+      display: flex !important; align-items: center !important; gap: 5px !important;
+    }
+    #npsdb-copy svg { display: block !important; }
 
     /* ---- the breakdown ---- */
     /* Its own scroll, so a table of fifty rows does not push the SDB itself
@@ -1034,7 +1042,8 @@
     .npsdb-ctl input[type="text"] { width: 120px !important; }
     .npsdb-ctl input[type="checkbox"] { width: 13px !important; height: 13px !important; margin: 0 !important; }
     #npsdb-sum {
-      display: flex !important; flex-wrap: wrap !important;
+      display: flex !important; align-items: center !important;
+      flex-wrap: wrap !important;
       gap: 3px 18px !important; padding: 7px 0 !important;
       border-bottom: 1px solid #cfe0f2 !important;
       font: 10.5px/1.5 ${MUSEO} !important; color: #4a5a6a !important;
@@ -1069,6 +1078,11 @@
       font: 11px/1.45 ${MONO} !important;
       font-variant-numeric: tabular-nums !important;
       font-feature-settings: "tnum" 1 !important;
+    }
+    /* The forget column: as narrow as its one button, hard right. */
+    #npsdb-table td.drop, #npsdb-table th:last-child {
+      width: 1% !important; text-align: right !important;
+      white-space: nowrap !important; padding-right: 4px !important;
     }
     #npsdb-table a { color: #2367B5 !important; text-decoration: none !important; }
     #npsdb-table a:hover { text-decoration: underline !important; }
@@ -2085,20 +2099,26 @@
     );
   }
 
+  // kind marks the two columns that are controls rather than figures: the
+  // links, and the one at the far right that forgets a row. Those were one
+  // column to begin with, which sat a button that throws data away beside
+  // three that only open a page - too easy a thing to hit by accident.
   const COLUMNS = [
     { key: "name", label: "Item" },
-    { key: "rarity", label: "r", num: true },
+    { key: "rarity", label: "Rarity", num: true },
     { key: "qty", label: "Qty", num: true },
     { key: "value", label: "NP", num: true },
     { key: "stackValue", label: "Stack NP", num: true },
-    { key: "cc", label: "Pts", num: true },
-    { key: "stackCc", label: "Stack pts", num: true },
+    { key: "cc", label: "Pts", num: true, pts: true },
+    { key: "stackCc", label: "Stack pts", num: true, pts: true },
     { key: "cat", label: "Type" },
     { key: "ncMin", label: "NC min", num: true, nc: true },
-    { key: null, label: "Links" },
+    { key: null, label: "Links", kind: "links" },
+    { key: null, label: "", kind: "forget" },
   ];
 
-  const shownColumns = () => COLUMNS.filter((col) => !(col.nc && prefs.hideNc));
+  const shownColumns = () =>
+    COLUMNS.filter((col) => !(col.nc && prefs.hideNc) && !(col.pts && prefs.hidePts));
 
   function cellText(row, col) {
     if (col.key === "name") return row.name;
@@ -2107,17 +2127,19 @@
     return Number.isFinite(value) ? intl.format(value) : "—";
   }
 
-  function linksFor(row) {
-    const wrap = el("span", "npsdb-links");
-
-    const drop = el("button", "npsdb-drop", "×");
+  function forgetFor(row) {
+    const drop = el("button", "npsdb-drop", "\u00d7");
     drop.type = "button";
-    drop.title = "Forget this item (it is gone from the SDB)";
+    drop.title = `Forget ${row.name} \u2014 for an item that has left the SDB`;
     drop.addEventListener("click", () => {
       forgetItems([row.id]);
       renderSheet();
     });
-    wrap.appendChild(drop);
+    return drop;
+  }
+
+  function linksFor(row) {
+    const wrap = el("span", "npsdb-links");
 
     const idb = link(`${ITEMDB}/item/${slugOf(row)}${UTM}`, "");
     idb.title = "itemdb";
@@ -2166,6 +2188,7 @@
   let sheet = null;
   let elControls = null;
   let elSummary = null;
+  let elCopy = null;
   let elTable = null;
 
   function ctl(label) {
@@ -2265,16 +2288,28 @@
     elControls.appendChild(number("Min NP", "minValue", "80px"));
     elControls.appendChild(tick("Hide NC", "hideNc"));
     elControls.appendChild(tick("Hide unpriced", "hideWorthless"));
+    elControls.appendChild(tick("Hide donation pts", "hidePts"));
     elControls.appendChild(tick("Hide totals", "hideTotals"));
-
-    const copy = el("button", "npsdb-mini", "Copy");
-    copy.type = "button";
-    copy.title = "Copies the rows below as tab-separated text, for a spreadsheet";
-    copy.addEventListener("click", () => copyRows(copy));
-    elControls.appendChild(copy);
 
     elSummary = el("div");
     elSummary.id = "npsdb-sum";
+
+    // At the right-hand end of the figures, because the figures are what it
+    // copies. The spreadsheet is drawn rather than fetched, for the reason
+    // the chevron is - see the note on it above.
+    elCopy = el("button", "npsdb-mini", "");
+    elCopy.id = "npsdb-copy";
+    elCopy.type = "button";
+    elCopy.title = "Copies the rows below as tab-separated text, for a spreadsheet";
+    elCopy.innerHTML =
+      '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">'
+      + '<rect x="1.7" y="2.5" width="12.6" height="11" rx="1.6" fill="none"'
+      + ' stroke="currentColor" stroke-width="1.5"/>'
+      + '<path d="M1.7 6.2h12.6M6.3 6.2v7.3M1.7 9.9h12.6" fill="none"'
+      + ' stroke="currentColor" stroke-width="1.3"/></svg>';
+    elCopy.appendChild(el("span", null, "Copy"));
+    elCopy.addEventListener("click", () => copyRows(elCopy));
+    elSummary.appendChild(elCopy);
 
     elTable = el("table");
     elTable.id = "npsdb-table";
@@ -2298,7 +2333,6 @@
     const shown = rows.slice(0, Math.max(1, prefs.top));
     const whole = sumRows(all);
     const picked = sumRows(rows);
-    const here = sumRows(shown);
     const mask = (n) => (prefs.hideTotals ? "••••••" : intl.format(n));
 
     elSummary.textContent = "";
@@ -2311,9 +2345,11 @@
     stat("Priced", intl.format(all.length - whole.unknown));
     stat("Quantity", intl.format(whole.qty));
     stat("Whole SDB", `${mask(whole.value)} NP`);
-    stat("Donation pts", mask(whole.cc));
+    if (!prefs.hidePts) stat("Donation pts", mask(whole.cc));
     if (rows.length !== all.length) stat("Filtered to", `${mask(picked.value)} NP`);
-    stat(`Top ${shown.length}`, `${mask(here.value)} NP`);
+    // Put back after the figures it belongs to, since they are rebuilt whole
+    // on every draw.
+    elSummary.appendChild(elCopy);
 
     elTable.textContent = "";
     if (!all.length) {
@@ -2353,12 +2389,15 @@
       for (const col of cols) {
         const td = document.createElement("td");
         if (col.num) td.className = "n";
-        if (col.key === "name") {
+        if (col.kind === "links") {
+          td.appendChild(linksFor(row));
+        } else if (col.kind === "forget") {
+          td.className = "drop";
+          td.appendChild(forgetFor(row));
+        } else if (col.key === "name") {
           // To the SDB's own search for that item, which is where you would
           // go next with a row you have decided something about.
           td.appendChild(link(`/safetydeposit.phtml?category=0&obj_name=${plus(row.name)}`, row.name));
-        } else if (col.key === null) {
-          td.appendChild(linksFor(row));
         } else {
           td.textContent = cellText(row, col);
         }
@@ -2373,7 +2412,7 @@
   // without being asked anything. The links column is left out: it is four
   // icons and no text.
   async function copyRows(button) {
-    const cols = shownColumns().filter((col) => col.key !== null);
+    const cols = shownColumns().filter((col) => !col.kind);
     const rows = sortRows(filterRows(breakdownRows())).slice(0, Math.max(1, prefs.top));
     const lines = [cols.map((col) => col.label).join("\t")];
     for (const row of rows) {
