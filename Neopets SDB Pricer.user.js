@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      3.2
+// @version      3.3
 // @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a price on every row, a total for the page, a button that walks the whole SDB and totals it, and a sortable breakdown of every item you own with NP and donation-point values. It reads and prices; it moves nothing.
 // @author       Austin Ryder
 // @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2) - the prices, their wording, and the API this is built on
@@ -1274,10 +1274,14 @@
     bar.dataset.kind = kind || "info";
   }
 
+  // What the button says while a walk is on: the page it is reading, so the
+  // one control you are looking at is also the one telling you it is working.
+  let progress = "";
+
   function render() {
     if (!bar) build();
     bar.dataset.running = walking ? "1" : "0";
-    btn.textContent = walking ? "Stop" : "Scan Full SDB";
+    btn.textContent = walking ? `Stop${progress ? ` (${progress})` : ""}` : "Scan Full SDB";
     btn.title = walking
       ? "Stops the walk after the page in hand"
       : "Walks every page of the SDB, a few seconds apart, and prices the lot";
@@ -1682,6 +1686,7 @@
   function stopWalk() {
     if (!walking) return;
     walking = false;
+    progress = "";
     runToken += 1;
     elFill.style.transform = "scaleX(0)";
     setNote("Stopped.", "info");
@@ -1690,6 +1695,19 @@
 
   async function startWalk() {
     if (walking) return;
+
+    // Said before anything else, because the commonest way for a walk to do
+    // nothing is for it to have nothing to replay: the SDB draws its table
+    // from a request of its own, and if this script never saw that request
+    // there is no next page for it to ask for. That used to end as a cheerful
+    // green "0 pages, 0 items", which looks exactly like a scan that ran and
+    // found an empty SDB.
+    console.info(
+      `${TAG} scan: ${feed
+        ? `replaying ${feed.method} ${feed.url.replace(/^https?:\/\/[^/]+/, "")}`
+        : "no item request captured - will try this page's own address"}`
+    );
+
     walking = true;
     runToken += 1;
     const token = runToken;
@@ -1707,13 +1725,16 @@
     let trouble = null;
     let stuck = false;
     let ended = false;
+    let empty = false;
     // How many pages the SDB says it has, once it has said so. Until then the
     // walk is going until something stops it, which is what the note shows.
     let says = 0;
 
     for (let i = 0; i < CONFIG.MAX_PAGES; i++) {
       if (token !== runToken) break;
-      setNote(`Reading page ${i + 1}${says ? ` of ${says}` : ""}\u2026`, "info");
+      progress = `page ${i + 1}${says ? ` of ${says}` : ""}`;
+      render();
+      setNote(`Reading ${progress}\u2026`, "info");
 
       let got;
       try {
@@ -1725,6 +1746,9 @@
       if (token !== runToken) break;
 
       if (!got.items.length) {
+        // Nothing on the very first page is not the end of the SDB: it is the
+        // walk having nothing to walk.
+        if (i === 0) empty = true;
         ended = true;
         break;
       }
@@ -1773,6 +1797,8 @@
     let pricedAll = ids.length > 0;
     for (let i = 0; i < ids.length && token === runToken && !trouble; i += CONFIG.CHUNK) {
       const slice = ids.slice(i, i + CONFIG.CHUNK);
+      progress = `pricing ${intl.format(Math.min(i + slice.length, ids.length))} of ${intl.format(ids.length)}`;
+      render();
       setNote(`Pricing ${intl.format(Math.min(i + slice.length, ids.length))} of ${intl.format(ids.length)}\u2026`, "info");
       try {
         const got = await fetchPrices(slice);
@@ -1797,10 +1823,20 @@
     }
 
     walking = false;
+    progress = "";
     elFill.style.transform = "scaleX(0)";
 
     if (trouble) {
       setNote(trouble, "warn");
+    } else if (empty) {
+      setNote(
+        feed
+          ? "The SDB sent back no items for page 1. Reload the page and try again."
+          : "Nothing to scan yet \u2014 this page has not shown the script its items."
+          + " Reload the SDB and press it again.",
+        "warn"
+      );
+      console.warn(`${TAG} scan: the first page came back with no items`);
     } else if (stuck) {
       setNote(
         `Read one page of ${seen.size} items \u2014 the SDB would not turn the page.`,
