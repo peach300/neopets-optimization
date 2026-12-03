@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      3.3
+// @version      3.4
 // @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a price on every row, a total for the page, a button that walks the whole SDB and totals it, and a sortable breakdown of every item you own with NP and donation-point values. It reads and prices; it moves nothing.
 // @author       Austin Ryder
 // @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2) - the prices, their wording, and the API this is built on
@@ -1730,6 +1730,19 @@
     // walk is going until something stops it, which is what the note shows.
     let says = 0;
 
+    // A page that never answers would otherwise hold the walk open with no
+    // sign of it: the button would read "Stop (page 4 of 21)" for the rest of
+    // the afternoon. Thirty seconds is far longer than the SDB has ever taken
+    // and short enough to be noticed.
+    const PAGE_TIMEOUT_MS = 30_000;
+    const inTime = (work, page) =>
+      Promise.race([
+        work,
+        new Promise((_, no) =>
+          setTimeout(() => no(new Error(`page ${page} did not answer in 30s`)), PAGE_TIMEOUT_MS)
+        ),
+      ]);
+
     for (let i = 0; i < CONFIG.MAX_PAGES; i++) {
       if (token !== runToken) break;
       progress = `page ${i + 1}${says ? ` of ${says}` : ""}`;
@@ -1738,12 +1751,21 @@
 
       let got;
       try {
-        got = await readPage(i, perPage);
+        got = await inTime(readPage(i, perPage), i + 1);
       } catch (err) {
         trouble = err.message;
+        console.warn(`${TAG} scan: ${err.message}`);
         break;
       }
       if (token !== runToken) break;
+
+      // One line a page. A walk of a full SDB is twenty-odd lines, which is
+      // worth it the first time something goes wrong halfway through and the
+      // only other record is a button that has stopped counting.
+      console.info(
+        `${TAG} scan: page ${i + 1}${says ? ` of ${says}` : ""}`
+        + ` \u2014 ${got.items.length} item${got.items.length === 1 ? "" : "s"}`
+      );
 
       if (!got.items.length) {
         // Nothing on the very first page is not the end of the SDB: it is the
