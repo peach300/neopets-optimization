@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Wishing Well
 // @namespace    local-advisor-fork
-// @version      1.5
+// @version      1.6
 // @description  Wishes at the Wishing Well for you, naming an item the well has actually granted lately, up to the seven a twelve-hour window allows. It submits the well's own form and spends 22 NP a wish; SUBMIT_WISHES false fills the form and leaves the click to you.
 // @author       Austin Ryder
 // @contributor  Auto-Wisher by @dogwithglasses (Greasy Fork 532440, MIT); this is a restyled fork
@@ -65,15 +65,17 @@
 //
 // So neither. The well states the thing itself: "Wish Count: 0" is a wiped
 // slate, and a wiped slate is the grant. The window is twelve hours from the
-// moment a zero was seen on that page, in twelve-hour steps from there — one
-// sighting gives the phase, the period does the rest, and the next grant this
-// script watches happen re-phases it. No hour of the clock is assumed
+// last moment a zero was seen on that page. No hour of the clock is assumed
 // anywhere, and the drift takes care of itself.
 //
-// A zero is only taken as a grant where it is news — found on a page after
-// this script believed the window was in use. A zero while the count is
-// already zero means you have not wished yet, and re-phasing on it would
-// walk the window later with every idle visit.
+// Every zero re-dates it. The first cut of this re-dated only a zero that was
+// news — one found while the script believed the window was in use — so that
+// an idle visit could not walk the window later and later, and that left a
+// stale phase in charge of everything else: a base a day old can put the next
+// boundary minutes away, and the window counted from it was over almost as
+// soon as the first wish went in. Walking the base later is the safe
+// direction, since the page's own zero is what clears the count in any
+// case.
 //
 // A wish costs 22 NP. The well's minimum is 21; the extra Neopoint is the
 // original's, and it is kept because the rounder number is easier to spot in a
