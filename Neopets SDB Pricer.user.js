@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      3.5
+// @version      3.6
 // @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a price on every row, a total for the page, a button that walks the whole SDB and totals it, and a sortable breakdown of every item you own with NP and donation-point values. It reads and prices; it moves nothing.
 // @author       Austin Ryder
 // @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2) - the prices, their wording, and the API this is built on
@@ -211,6 +211,15 @@
     // a sixty-page SDB is minutes rather than an afternoon.
     PAGE_MIN_SECONDS: 2,
     PAGE_MAX_SECONDS: 6,
+    // Scan the SDB by turning its own pages, rather than by asking for them
+    // in the background. It is slower - the page redraws every time - and it
+    // is what the scan is for: the figures and the table then say the same
+    // thing at the same time. The view is put back on page one afterwards;
+    // the page size is left at the largest, which is the better setting for
+    // anyone who has just counted their whole SDB and is the visible sign
+    // that something happened. false keeps the quiet version, which never
+    // moves the view. Either way the pages fetched are the same pages.
+    VISIBLE_SCAN: true,
     // Ask for this many items a page while walking, where the request has a
     // page size in it to change. 150 is the largest the SDB's own dropdown
     // offers, and the server keeps an allow-list of its own, so a size it
@@ -1703,26 +1712,119 @@
     render();
   }
 
+  // The SDB's own controls, where it has them: the page-size dropdown and
+  // the Next button. Found by what they say rather than by position - the
+  // dropdown is the one whose options are page sizes, which is the only
+  // select on the page that could be mistaken for anything else.
+  function pageSizeSelect() {
+    for (const select of document.querySelectorAll(".sdb-filters select, select.sdb-select")) {
+      const options = [...select.options];
+      if (options.length && options.every((o) => /per page|^\d+$/i.test(o.textContent.trim()))) {
+        return select;
+      }
+    }
+    return null;
+  }
+
+  const nextButton = () => document.querySelector(".sdb-pagination-next");
+  const firstPageButton = () =>
+    [...document.querySelectorAll(".sdb-pagination-btn")].find(
+      (b) => b.textContent.trim() === "1"
+    );
+
+  // Both halves of a scan end the same way, so they end in one place.
+  function finishWalk(token, out) {
+    cacheSave();
+    if (token !== runToken) return;
+
+    const { pages, seen, trouble, stuck, empty, ended, guessed, pricedAll } = out;
+
+    let total = 0;
+    let unpriced = 0;
+    for (const [id, qty] of seen) {
+      const rec = cached(id);
+      if (!rec) unpriced += 1;
+      total += rowValue(rec, qty);
+    }
+
+    walking = false;
+    progress = "";
+    // Left full where the walk ran to the end, cleared where it did not: the
+    // bar is the last thing still saying what happened once the note has
+    // been read and forgotten.
+    if (trouble || empty || stuck) elFill.style.transform = "scaleX(0)";
+    else setProgress(1, 1);
+
+    if (trouble) {
+      setNote(trouble, "warn");
+    } else if (empty) {
+      setNote(
+        feed
+          ? "The SDB sent back no items for page 1. Reload the page and try again."
+          : "Nothing to scan yet \u2014 this page has not shown the script its items."
+          + " Reload the SDB and press it again.",
+        "warn"
+      );
+      console.warn(`${TAG} scan: the first page came back with no items`);
+    } else if (stuck) {
+      setNote(
+        `Read one page of ${seen.size} items \u2014 the SDB would not turn the page.`,
+        "warn"
+      );
+    } else {
+      const caveats = [];
+      if (feed?.pool) caveats.push(`${feed.pool} only`);
+      if (guessed) caveats.push("quantities read off the markup");
+      if (unpriced) caveats.push(`${intl.format(unpriced)} with no price`);
+      setNote(
+        `${pages} page${pages === 1 ? "" : "s"}, ${intl.format(seen.size)} items`
+        + (caveats.length ? ` (${caveats.join(", ")})` : ""),
+        "done"
+      );
+      setFigure(vSdb, total);
+      // Only a walk that ran to the end of the SDB is the SDB's total. A walk
+      // that stopped on a cap, or on a page that would not turn, is a part of
+      // it, and saving a part as the whole would have the bar quoting it back
+      // for days.
+      if (ended && pricedAll && seen.size) {
+        writeJSON(SCAN_KEY, {
+          at: Date.now(), pages, items: seen.size, total, guessed, pool: feed?.pool || "",
+        });
+      }
+      console.info(`${TAG} walked ${pages} pages, ${seen.size} items, ${intl.format(total)} NP`);
+    }
+    renderSheet();
+    render();
+  }
+
   async function startWalk() {
     if (walking) return;
-
-    // Said before anything else, because the commonest way for a walk to do
-    // nothing is for it to have nothing to replay: the SDB draws its table
-    // from a request of its own, and if this script never saw that request
-    // there is no next page for it to ask for. That used to end as a cheerful
-    // green "0 pages, 0 items", which looks exactly like a scan that ran and
-    // found an empty SDB.
-    console.info(
-      `${TAG} scan: ${feed
-        ? `replaying ${feed.method} ${feed.url.replace(/^https?:\/\/[^/]+/, "")}`
-        : "no item request captured - will try this page's own address"}`
-    );
 
     walking = true;
     runToken += 1;
     const token = runToken;
     render();
 
+    // On screen where the SDB's own controls are there to be used, and in
+    // the background where they are not. The on-screen scan is the slower of
+    // the two and the one worth having: it sets the page size, turns the
+    // pages, and lets the SDB draw each one, so what the figures say is also
+    // what the table shows. The background walk asks for the same pages
+    // without moving the view, which is all that is left when there is no
+    // pager to press.
+    const onScreen = CONFIG.VISIBLE_SCAN && !!nextButton() && !!feed;
+    console.info(
+      `${TAG} scan: ${onScreen
+        ? "turning the SDB's own pages"
+        : feed
+          ? `replaying ${feed.method} ${feed.url.replace(/^https?:\/\/[^/]+/, "")}`
+          : "no item request captured - will try this page's own address"}`
+    );
+
+    finishWalk(token, onScreen ? await screenWalk(token) : await replayWalk(token));
+  }
+
+  async function replayWalk(token) {
     const seen = new Map();
     const prints = new Set();
     // The stride for the second page onwards. The first page is offset zero
@@ -1864,67 +1966,130 @@
       await drawnWait(waitSpan(), !says);
     }
 
-    cacheSave();
+    return { pages, seen, trouble, stuck, empty, ended, guessed, pricedAll };
+  }
 
-    if (token !== runToken) return;
+  // How many pages the pager says there are: its own total where it prints
+  // one, the highest numbered button otherwise, and one page where there is
+  // no pager at all.
+  function pagesOnScreen() {
+    const printed = document.querySelector(".sdb-pagination-jump-total");
+    const said = printed && Number(printed.textContent.replace(/\D/g, ""));
+    if (Number.isFinite(said) && said > 0) return said;
+    const numbered = [...document.querySelectorAll(".sdb-pagination-btn")]
+      .map((b) => Number(b.textContent.trim()))
+      .filter(Number.isFinite);
+    return numbered.length ? Math.max(...numbered) : 1;
+  }
 
-    let total = 0;
-    let unpriced = 0;
-    for (const [id, qty] of seen) {
-      const rec = cached(id);
-      if (!rec) unpriced += 1;
-      total += rowValue(rec, qty);
-    }
-    running = total;
+  // The scan you can watch: it sets the SDB's page size to the largest it
+  // offers, turns its pages with its own Next button, and lets the SDB draw
+  // each one. Nothing here reads a page itself - the page's own request is
+  // what fetches it, the watcher picks that up, and the ordinary pricing path
+  // prices what has just appeared - so this half of the script does little
+  // more than press things and wait.
+  //
+  // It is the slower of the two scans by some way, and that is the trade: a
+  // redraw a page in exchange for a scan whose progress is the table in front
+  // of you rather than a number in a bar.
+  async function screenWalk(token) {
+    const seen = new Map();
+    let pages = 0;
+    let trouble = null;
+    let ended = false;
+    let empty = false;
+    let running = 0;
 
-    walking = false;
-    progress = "";
-    // Left full where the walk ran to the end, cleared where it did not: the
-    // bar is the last thing still saying what happened once the note has
-    // been read and forgotten.
-    if (trouble || empty || stuck) elFill.style.transform = "scaleX(0)";
-    else setProgress(1, 1);
-
-    if (trouble) {
-      setNote(trouble, "warn");
-    } else if (empty) {
-      setNote(
-        feed
-          ? "The SDB sent back no items for page 1. Reload the page and try again."
-          : "Nothing to scan yet \u2014 this page has not shown the script its items."
-          + " Reload the SDB and press it again.",
-        "warn"
-      );
-      console.warn(`${TAG} scan: the first page came back with no items`);
-    } else if (stuck) {
-      setNote(
-        `Read one page of ${seen.size} items \u2014 the SDB would not turn the page.`,
-        "warn"
-      );
-    } else {
-      const caveats = [];
-      if (feed?.pool) caveats.push(`${feed.pool} only`);
-      if (guessed) caveats.push("quantities read off the markup");
-      if (unpriced) caveats.push(`${intl.format(unpriced)} with no price`);
-      setNote(
-        `${pages} page${pages === 1 ? "" : "s"}, ${intl.format(seen.size)} items`
-        + (caveats.length ? ` (${caveats.join(", ")})` : ""),
-        "done"
-      );
-      setFigure(vSdb, total);
-      // Only a walk that ran to the end of the SDB is the SDB's total. A walk
-      // that stopped on a cap, or on a page that would not turn, is a part of
-      // it, and saving a part as the whole would have the panel quoting it
-      // back for days.
-      if (ended && pricedAll && seen.size) {
-        writeJSON(SCAN_KEY, {
-          at: Date.now(), pages, items: seen.size, total, guessed, pool: feed?.pool || "",
-        });
+    try {
+      // The page size first, because every page turned at thirty is three
+      // turns that could have been one. The SDB keeps its own list of sizes
+      // and ignores anything else, so the largest it offers is the one to ask
+      // for.
+      const select = pageSizeSelect();
+      const sizes = select
+        ? [...select.options].map((o) => Number(o.value)).filter((n) => Number.isFinite(n) && n > 0)
+        : [];
+      const biggest = sizes.length ? Math.max(...sizes) : 0;
+      if (select && biggest && Number(select.value) !== biggest) {
+        setNote(`Setting the page size to ${biggest}…`, "info");
+        select.value = String(biggest);
+        // Both events, because a framework may be listening for either.
+        select.dispatchEvent(new Event("input", { bubbles: true }));
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        await nextFeed();
       }
-      console.info(`${TAG} walked ${pages} pages, ${seen.size} items, ${intl.format(total)} NP`);
+
+      // And start at the beginning, wherever you happened to be.
+      const first = firstPageButton();
+      if (first && !first.classList.contains("active")) {
+        setNote("Back to page one…", "info");
+        first.click();
+        await nextFeed();
+      }
+    } catch (err) {
+      return { pages: 0, seen, trouble: err.message, stuck: false, empty: false, ended: false, guessed: false, pricedAll: false };
     }
-    renderSheet();
-    render();
+
+    while (token === runToken && pages < CONFIG.MAX_PAGES) {
+      // The page on screen has already been fetched by the SDB and priced by
+      // the ordinary path; this waits for that to finish rather than reading
+      // the figures a moment too early.
+      await lastPricing;
+      if (token !== runToken) break;
+
+      const items = lastFeedItems;
+      if (!items.length) {
+        if (!pages) empty = true;
+        ended = true;
+        break;
+      }
+
+      pages += 1;
+      for (const it of items) seen.set(it.id, Math.max(seen.get(it.id) || 0, it.qty));
+      if (seen.size >= CONFIG.MAX_ITEMS) break;
+
+      const says = pagesOnScreen();
+      running = 0;
+      for (const [id, qty] of seen) running += rowValue(cached(id), qty);
+      setFigure(vSdb, running);
+      progress = `page ${pages}${says > 1 ? ` of ${says}` : ""}`;
+      render();
+      setNote(
+        `Page ${pages}${says > 1 ? ` of ${says}` : ""} — ${intl.format(seen.size)} items,`
+        + ` ${intl.format(running)} NP so far`,
+        "info"
+      );
+      setProgress(pages, says);
+      renderSheet();
+      console.info(
+        `${TAG} scan: page ${pages}${says > 1 ? ` of ${says}` : ""}`
+        + ` — ${items.length} item${items.length === 1 ? "" : "s"}`
+      );
+
+      const next = nextButton();
+      if (!next || next.disabled) {
+        ended = true;
+        break;
+      }
+
+      await drawnWait(waitSpan(), says <= 1);
+      if (token !== runToken) break;
+      next.click();
+      try {
+        await nextFeed();
+      } catch (err) {
+        trouble = err.message;
+        console.warn(`${TAG} scan: ${err.message}`);
+        break;
+      }
+    }
+
+    // Put the view back where it was found. One more page turn, which is
+    // cheap against being left on page twenty-one of your own SDB.
+    const back = firstPageButton();
+    if (token === runToken && back && !back.classList.contains("active")) back.click();
+
+    return { pages, seen, trouble, stuck: false, empty, ended, guessed: false, pricedAll: !trouble };
   }
 
   // ----------------------------------------------------------------- the watchers
@@ -1973,6 +2138,29 @@
     };
   }
 
+  // Anything waiting for the SDB to answer. The on-screen scan turns the
+  // page by pressing the SDB's own Next and then waits here for the reply,
+  // rather than racing the page's own framework to the DOM.
+  let feedWaiters = [];
+  let lastFeedItems = [];
+  // The pricing that the last page kicked off, so a scan can wait for the
+  // figures rather than reading them a moment too early.
+  let lastPricing = Promise.resolve();
+
+  function nextFeed(ms = 25_000) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        feedWaiters = feedWaiters.filter((w) => w !== waiter);
+        reject(new Error("the SDB did not answer in 25s"));
+      }, ms);
+      const waiter = (items) => {
+        clearTimeout(timer);
+        resolve(items);
+      };
+      feedWaiters.push(waiter);
+    });
+  }
+
   function inspectReply(req, text) {
     if (!text || typeof text !== "string" || !text.includes("{")) return;
     let data;
@@ -1992,9 +2180,15 @@
     logItems(items);
     renderSheet();
     sawFeed = true;
+    lastFeedItems = items;
+    const waiting = feedWaiters;
+    feedWaiters = [];
+    for (const waiter of waiting) waiter(items);
     // The reply can beat the table it is going to fill, so the pricing waits
     // for rows to exist rather than assuming they do.
-    whenTable(priceOnScreen);
+    whenTable(() => {
+      lastPricing = priceOnScreen();
+    });
   }
 
   host.fetch = async (...args) => {
