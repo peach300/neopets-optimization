@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      1.1
-// @description  Prices your Safety Deposit Box from itemdb: a market price on every row, a total for the page, and a button that walks the whole box page by page and totals it. It reads and prices; it moves nothing.
+// @version      2.0
+// @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a market price on every row, a total for the page, and a button that walks the whole SDB page by page and totals it. It reads and prices; it moves nothing.
 // @author       Austin Ryder
 // @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2); this is a restyled, self-contained fork that adds the whole-box re-scan
 // @match        *://www.neopets.com/safetydeposit.phtml*
@@ -29,11 +29,13 @@
 //
 // WHAT THIS FORK CHANGES
 //
-//   - The panel and the prices are the house ones from the rest of this folder
-//     (see .claude/skills/neopets-panel-style): the site's own two fonts, the
-//     #2367B5 header, tabular figures for anything that is a number, and the
-//     Safety Deposit Box's own yellow button - which this page happens to be
-//     where that button comes from.
+//   - The SDB's own table is restyled to the house style from the rest of
+//     this folder (see .claude/skills/neopets-panel-style): the site's two
+//     fonts, the #2367B5 header row, hairline separators, tabular figures in
+//     every column holding a number. The controls sit in a full-width bar
+//     above the table rather than in a panel in the corner - the thing being
+//     looked at here is the table, and the prices belong in its rows. Only
+//     type, colour and alignment are touched; the layout is the page's.
 //   - It is self-contained. The original pulls itemdb's script-utils.js in
 //     with @require, which is a third-party file running at document-start
 //     that can change under you between one page load and the next. The three
@@ -50,16 +52,16 @@
 //     and itemdb's site will offer you their script as though you had none.
 //   - Prices are kept. Every reading is cached in localStorage against the
 //     item id, so a page you have seen before prices itself before the network
-//     answers, and the whole box has a total even on a page showing thirty
+//     answers, and the whole SDB has a total even on a page showing thirty
 //     items of it.
 //   - And the re-scan, which is the point of the fork.
 //
 // THE RE-SCAN
 //
-// The box is paged, the page you are on is the only one priced, and the
+// The SDB is paged, the page you are on is the only one priced, and the
 // question anyone opening the SDB actually has - what is all of this worth -
 // is the one question the original cannot answer. So there is a button that
-// walks the box: every page in turn, item ids collected as they come, priced
+// walks the SDB: every page in turn, item ids collected as they come, priced
 // in chunks against itemdb, and a total for the lot.
 //
 // It waits a few seconds between pages, drawn from a range rather than fixed,
@@ -83,12 +85,12 @@
 // Two things follow. A page parameter nobody recognises means the server hands
 // back the same page again, so the walk fingerprints every page it reads and
 // stops the moment a page repeats - an unknown knob ends the scan rather than
-// looping it. And a box served as plain HTML, which is what the SDB was until
+// looping it. And an SDB served as plain HTML, which is what it was until
 // recently and may be again, has no feed to replay: that case falls back to
 // fetching safetydeposit.phtml?offset=N and reading the ids out of the markup,
 // where quantities are a guess and the panel says so.
 //
-// WHAT THE REAL BOX TURNED OUT TO BE
+// WHAT THE REAL SDB TURNED OUT TO BE
 //
 // The watcher found it on the first load, which is the whole point of doing it
 // this way, and what it found is written here as a record rather than as
@@ -104,16 +106,16 @@
 //
 // The walk asks for bigger pages. The body carries per_page, the page's own
 // dropdown offers up to 150, and the server keeps its own allow-list - so the
-// walk sets it to 150 and a box that is 103 pages of thirty becomes 21 pages.
+// walk sets it to 150 and an SDB that is 103 pages of thirty becomes 21.
 // A server that refuses the size just sends its own, and the stride is taken
 // from what comes back rather than from what was asked for.
 //
-// It stops when the box says it has. total_pages is read from the reply, so
+// It stops when the SDB says it has. total_pages is read from the reply, so
 // the walk ends on the last page instead of on a page that repeats.
 //
 // And the walk inherits the NP/NC tab, because view_filter is part of the
 // request being replayed. The panel says which pool a figure covers rather
-// than calling one pool's total the whole box.
+// than calling one pool's total the whole SDB.
 //
 // RUNNING IT BESIDE itemdb's OWN
 //
@@ -126,8 +128,8 @@
 //
 // The README's rule is that a script may change what you see, never what you
 // do. This one stays on the right side of it. It reads pages of your own
-// deposit box - pages you could open yourself, in the order you would open
-// them - and it prices them. It fills in no form, moves no item, removes no
+// SDB - pages you could open yourself, in the order you would open them -
+// and it prices them. It fills in no form, moves no item, removes no
 // item, and spends nothing. Nothing in the game changes because this ran.
 //
 // What it does do is make requests you did not make by hand, so it carries the
@@ -139,7 +141,7 @@
 //     pending. Stopping keeps what was read so far.
 //   - A few seconds between pages, drawn from a range, with the wait drawn as
 //     a draining bar.
-//   - Hard caps on pages and on items, so a box that will not stop turning
+//   - Hard caps on pages and on items, so an SDB that will not stop turning
 //     the page cannot turn this into a loop.
 //
 // WHAT LEAVES THE BROWSER
@@ -158,29 +160,29 @@
     // The wait between pages of a walk, seconds, drawn from this range. Two
     // to six is the auto-wisher's range and it is the right scale here for the
     // same reason: long enough that the walk is not a burst, short enough that
-    // a sixty-page box is minutes rather than an afternoon.
+    // a sixty-page SDB is minutes rather than an afternoon.
     PAGE_MIN_SECONDS: 2,
     PAGE_MAX_SECONDS: 6,
     // Ask for this many items a page while walking, where the request has a
     // page size in it to change. 150 is the largest the SDB's own dropdown
     // offers, and the server keeps an allow-list of its own, so a size it
-    // dislikes simply comes back as whatever it would rather send. A real box
+    // dislikes simply comes back as whatever it would rather send. A real SDB
     // of three thousand items is 21 pages at this size and 103 at thirty,
     // which is the difference between a minute and seven.
     WALK_PER_PAGE: 150,
     // How many pages a walk will read before it stops on its own. A walk
-    // normally ends because the box said how many pages it has, or because a
+    // normally ends because the SDB said how many pages it has, or because a
     // page came back short; this is the backstop for a page parameter that
-    // does nothing. 200 rather than 60: a box of several thousand items paged
+    // does nothing. 200 rather than 60: an SDB of several thousand items paged
     // in thirties is past a hundred pages on its own.
     MAX_PAGES: 200,
     // And the same guard counted in items.
     MAX_ITEMS: 30000,
     // Item ids per request to itemdb. Their API takes a list; 300 keeps a full
-    // box to four requests without sending a URL-length-sized body.
+    // SDB to four requests without sending a URL-length-sized body.
     CHUNK: 300,
-    // How many cached prices to keep. A full box is 1,000 distinct items, so
-    // this is several boxes' worth of history and still a few hundred KB
+    // How many cached prices to keep. A full SDB is thousands of distinct
+    // items, so this is several of them and still under a megabyte
     // against a 5 MB store.
     CACHE_MAX: 20000,
   };
@@ -193,7 +195,7 @@
   const UTM = "?utm_content=sdbPricer-fork";
 
   const PRICE_KEY = "np_sdb_prices";
-  const BOX_KEY = "np_sdb_box";
+  const SCAN_KEY = "np_sdb_scan";
 
   const intl = new Intl.NumberFormat();
 
@@ -273,8 +275,8 @@
     writeJSON(PRICE_KEY, cache);
   }
 
-  function lastBox() {
-    const held = readJSON(BOX_KEY, null);
+  function lastScan() {
+    const held = readJSON(SCAN_KEY, null);
     if (!held || !Number.isFinite(held.at) || held.at > Date.now()) return null;
     return held;
   }
@@ -345,7 +347,7 @@
 
   // The new SDB's own class names, taken from the original script, which is
   // the only place they are written down. Every one of them is read rather
-  // than required: a missing table means no prices and no panel row, not a
+  // than required: a missing table means no prices and no figure, not a
   // thrown error, because the alternative is a script that breaks the page it
   // is on the day TNT renames a div.
   const SEL = {
@@ -494,7 +496,7 @@
     return sub;
   }
 
-  // What one row is worth, for the page total and the box total. NC items are
+  // What one row is worth, for the page total and the SDB's. NC items are
   // left out of both: caps are not NP, and adding a range to a sum would be
   // making up a number.
   function rowValue(item, qty) {
@@ -506,7 +508,7 @@
 
   // The figure goes in the SDB's own header, beside the totals the page
   // already prints there, because that is where someone looking for a total
-  // looks. The panel carries the same figure and the box's, for the page
+  // looks. The bar carries the same figure and the whole SDB's, for the page
   // where the header has been restyled out from under us.
   function showPageTotal(total) {
     const totals = document.querySelector(SEL.totals);
@@ -532,13 +534,13 @@
 
   function showError(message) {
     clearError();
-    const box = el("div", "idb-error");
-    box.id = "npsdb-error";
-    box.appendChild(el("strong", null, "SDB Pricer"));
-    box.appendChild(el("div", null, message));
+    const note = el("div", "idb-error");
+    note.id = "npsdb-error";
+    note.appendChild(el("strong", null, "SDB Pricer"));
+    note.appendChild(el("div", null, message));
     const bar = document.querySelector(SEL.bar) || document.querySelector(SEL.table);
-    if (bar?.parentNode) bar.parentNode.insertBefore(box, bar);
-    else (document.body || document.documentElement).appendChild(box);
+    if (bar?.parentNode) bar.parentNode.insertBefore(note, bar);
+    else (document.body || document.documentElement).appendChild(note);
   }
 
   function clearError() {
@@ -547,17 +549,23 @@
 
   // ------------------------------------------------------------------- the styles
   //
-  // House style, per .claude/skills/neopets-panel-style: the site's own two
-  // fonts served from images.neopets.com, the #2367B5 header, Meridell green
-  // for a finished walk, and the yellow button - which on this page is a
-  // homecoming, since .sdb-remove1 is where that button was copied from in the
-  // first place.
+  // House style, per .claude/skills/neopets-panel-style - but applied to the
+  // SDB's own table rather than to a panel in the corner.
   //
-  // Two sets of rules, because there are two things being styled: a panel of
-  // ours, fixed in the window's margin, and cells inside the site's own table.
-  // The table cells get the fonts and the colours and nothing structural - the
-  // SDB's own layout is the page's business, and a price that forces a row
-  // taller is a price that has made the table worse.
+  // The corner panel is what the other scripts here draw, and it is the right
+  // answer when a script has something of its own to say beside a page it does
+  // not otherwise touch. This page is not that: the thing being looked at is a
+  // table of items, the prices belong in its rows, and a 150px panel in the
+  // margin would be the fourth place on screen already showing a figure about
+  // the same items. So the table gets the house treatment - the site's own two
+  // fonts, the #2367B5 header, hairline separators, tabular figures in every
+  // column that holds a number - and the controls sit in a full-width bar
+  // above it rather than off in a corner.
+  //
+  // Typography, colour and alignment only. The SDB's own layout is the page's
+  // business: nothing here changes a width, a column or a display mode, and a
+  // price that made a row taller would be a price that had made the table
+  // worse.
 
   const FONT_HOST = "https://images.neopets.com/js/fonts";
   const CAFETERIA = '"NPSDB Cafeteria", "Cafeteria", "Arial Bold", sans-serif';
@@ -575,20 +583,92 @@
            url("${FONT_HOST}/museosansrounded-500.ttf") format("truetype");
     }
 
-    /* ---- the prices, inside the page's own rows ---- */
+    /* ---- the table ---- */
+    .sdb-table {
+      border-collapse: collapse !important;
+      font: 12px/1.5 ${MUSEO} !important; color: #333 !important;
+      background: #fff !important; text-align: left !important;
+      border: 1px solid #27486d !important; border-radius: 10px !important;
+      overflow: hidden !important;
+    }
+    .sdb-table thead th {
+      background: linear-gradient(#5b9bd9, #2367B5) !important;
+      border-bottom: 1px solid #27486d !important;
+      color: #fff !important; text-align: left !important;
+      font: 13pt/1.15 ${CAFETERIA} !important;
+      padding: 5px 10px !important;
+    }
+    /* The separator is a hairline between rows, so the first row has none and
+       the header's own border is not doubled. */
+    .sdb-table tbody tr + tr td { border-top: 1px solid #dce8f6 !important; }
+    .sdb-table tbody td {
+      padding: 6px 10px !important; background: transparent !important;
+      font: 12px/1.5 ${MUSEO} !important; color: #333 !important;
+    }
+    /* The site stripes its rows with a class of its own; both it and the
+       nth-child rule are declared so the striping survives either. */
+    .sdb-table tbody tr.sdb-row-even,
+    .sdb-table tbody tr:nth-child(even) { background: #f6f9fd !important; }
+    .sdb-table tbody tr:hover { background: #eaf2fb !important; }
+    .sdb-item-name {
+      color: #1b4f85 !important; font: 12.5px/1.4 ${MUSEO} !important;
+    }
+    .sdb-item-meta { color: #6a7a8c !important; font: 10.5px/1.4 ${MUSEO} !important; }
+    .sdb-item-rarity-text { font: 10.5px/1.4 ${MUSEO} !important; }
+    .sdb-item-view-details {
+      color: #2367B5 !important; font: 10.5px/1.4 ${MUSEO} !important;
+      text-decoration: underline !important;
+    }
+    /* Everything that is a number gets the monospace treatment: a column of
+       quantities or prices in a proportional face reads ragged, and these sit
+       directly above and below each other. */
+    .sdb-qty-num, .sdb-item-qty-mobile {
+      color: #1b4f85 !important;
+      font: 12px/1.4 ${MONO} !important;
+      font-variant-numeric: tabular-nums !important;
+      font-feature-settings: "tnum" 1 !important;
+    }
+    .sdb-table .sdb-select,
+    .sdb-table .sdb-as-native,
+    .sdb-table .sdb-as-trigger {
+      font: 11.5px/1.3 ${MUSEO} !important; color: #22303f !important;
+      border: 1px solid #b7c9dd !important; border-radius: 5px !important;
+      background: #fff !important;
+    }
+    /* The filter row and the pager, which frame the table and would otherwise
+       be the only Verdana left on screen. */
+    .sdb-filters .sdb-select,
+    .sdb-filters .sdb-as-trigger,
+    .sdb-search-input {
+      font: 12px/1.3 ${MUSEO} !important; color: #22303f !important;
+      border: 1px solid #b7c9dd !important; border-radius: 5px !important;
+    }
+    .sdb-header-totals, .sdb-pagination-meta {
+      font: 12px/1.4 ${MUSEO} !important;
+    }
+    .sdb-pagination-label, .sdb-pagination-jump-label, .sdb-pagination-jump-total {
+      font: 11pt/1.1 ${CAFETERIA} !important;
+    }
+    .sdb-pagination-btn {
+      font: 11.5px/1.3 ${MUSEO} !important;
+      font-variant-numeric: tabular-nums !important;
+    }
+    .sdb-pagination-btn.active {
+      background: linear-gradient(#5b9bd9, #2367B5) !important;
+      border-color: #27486d !important; color: #fff !important;
+    }
+
+    /* ---- the prices, inside the rows ---- */
     .idb-price {
       display: flex !important; flex-flow: row wrap !important;
       align-items: center !important; gap: 4px !important;
-      max-width: 220px !important; margin-top: 3px !important;
+      max-width: 240px !important; margin-top: 3px !important;
       font: 11px/1.4 ${MUSEO} !important; color: #333 !important;
       text-align: left !important;
     }
     .idb-logo { flex: none !important; vertical-align: middle !important; }
     .idb-price .idb-link { color: #2367B5 !important; text-decoration: none !important; }
     .idb-price .idb-link:hover { text-decoration: underline !important; }
-    /* Figures get the monospace treatment the house style asks for anything
-       that is a number: these sit in a column of rows and a proportional
-       digit makes a column of prices look ragged. */
     .idb-np, .idb-figure {
       font: 11.5px/1.4 ${MONO} !important;
       font-variant-numeric: tabular-nums !important;
@@ -614,109 +694,94 @@
       border: 1px solid #a94442 !important; border-radius: 6px !important;
     }
 
-    /* ---- the panel ---- */
-    #npsdb {
+    /* ---- the bar above the table ---- */
+    /* Full width rather than fixed to a corner: it belongs to the table it is
+       about, scrolls with it, and has room to print a figure in full instead
+       of the "1.23b" a 150px panel would have to. */
+    #npsdb-bar {
       box-sizing: border-box !important;
-      position: fixed !important; bottom: 25px !important; right: 23px !important;
-      z-index: 2147483646 !important;
-      width: 150px !important; text-align: left !important;
+      width: 100% !important; max-width: 1000px !important;
+      margin: 10px auto !important; text-align: left !important;
       font: 12px/1.45 ${MUSEO} !important; color: #333 !important;
-      /* Every inherited text property the page could be setting, restated:
-         the older pages carry "body { text-align: center }", and a theme can
-         set the rest. */
       direction: ltr !important;
       letter-spacing: normal !important; word-spacing: normal !important;
       text-indent: 0 !important; text-transform: none !important;
       text-shadow: none !important; white-space: normal !important;
       border: 1px solid #27486d !important; border-radius: 10px !important;
       overflow: hidden !important; background: #fff !important;
-      box-shadow: 0 2px 7px rgba(0,0,0,0.3) !important;
+      box-shadow: 0 2px 7px rgba(0,0,0,0.18) !important;
     }
-    #npsdb * { box-sizing: border-box !important; }
-    #npsdb [hidden] { display: none !important; }
+    #npsdb-bar * { box-sizing: border-box !important; }
+    #npsdb-bar [hidden] { display: none !important; }
     #npsdb-head {
       display: flex !important; align-items: center !important;
-      gap: 6px !important; padding: 4px 8px !important;
+      gap: 7px !important; padding: 4px 10px !important;
       background: linear-gradient(#5b9bd9, #2367B5) !important;
       border-bottom: 1px solid #27486d !important;
-      color: #fff !important; font: 13pt/1.1 ${CAFETERIA} !important;
+      color: #fff !important; font: 13pt/1.15 ${CAFETERIA} !important;
       user-select: none !important;
     }
-    #npsdb-title {
-      flex: 1 1 auto !important; white-space: nowrap !important;
-      overflow: hidden !important; text-overflow: ellipsis !important;
-    }
+    #npsdb-title { flex: 1 1 auto !important; }
     #npsdb-dot {
       flex: none !important; width: 8px !important; height: 8px !important;
       border-radius: 50% !important; border: 1px solid #fff !important;
       background: transparent !important;
     }
-    #npsdb[data-running="1"] #npsdb-dot { background: #fff !important; }
-    /* Green for a walk that finished, which is the one thing here that is
-       news worth seeing from the corner of the eye. Not green while walking:
-       a scan in progress is a scan whose total is still wrong. */
-    #npsdb[data-kind="done"] #npsdb-head {
+    #npsdb-bar[data-running="1"] #npsdb-dot { background: #fff !important; }
+    /* Green for a finished walk, and only then: a walk in progress is a walk
+       whose total is still wrong. */
+    #npsdb-bar[data-kind="done"] #npsdb-head {
       background: linear-gradient(#2fa86f, #1d774f) !important;
       border-bottom-color: #14543a !important;
     }
     #npsdb-body {
+      display: flex !important; align-items: center !important;
+      flex-wrap: wrap !important; gap: 8px 16px !important;
       background: #eaf2fb !important; border-top: 1px solid #bcd3ec !important;
-      padding: 5px 8px 7px !important; border-radius: 0 0 9px 9px !important;
+      padding: 7px 10px !important; border-radius: 0 0 9px 9px !important;
     }
-    .npsdb-row {
-      display: flex !important; align-items: baseline !important; gap: 6px !important;
-      padding: 2px 0 !important; border-top: 1px solid #dce8f6 !important;
+    .npsdb-stat {
+      display: flex !important; align-items: baseline !important;
+      gap: 5px !important; flex: none !important;
     }
-    .npsdb-row:first-child { border-top: 0 !important; }
-    .npsdb-row .k {
-      flex: 1 1 auto !important; min-width: 0 !important;
-      overflow: hidden !important; text-overflow: ellipsis !important;
-      white-space: nowrap !important;
-      color: #4a5a6a !important; font: 10.5px/1.5 ${MUSEO} !important;
-    }
-    /* 54px holds the longest form a figure takes here - "1.23b" - so a total
-       that grows mid-walk moves a digit instead of the label. The exact
-       number is in the tooltip; see compact(). */
-    .npsdb-row .v {
-      flex: none !important; min-width: 54px !important; text-align: right !important;
-      color: #1b4f85 !important; font: 10.5px/1.5 ${MONO} !important;
+    .npsdb-stat .k { color: #4a5a6a !important; font: 10.5px/1.4 ${MUSEO} !important; }
+    .npsdb-stat .v {
+      color: #1b4f85 !important; font: 12px/1.4 ${MONO} !important;
       font-variant-numeric: tabular-nums !important;
       font-feature-settings: "tnum" 1 !important;
       letter-spacing: 0 !important;
     }
-    /* The wait between pages, drawn rather than counted down, the same bar the
-       auto-wisher and the Refresher use. The track keeps its place while
-       nothing is pending so the panel does not change height. */
-    #npsdb-bar {
-      margin-top: 6px !important; height: 7px !important;
+    #npsdb-note {
+      flex: 1 1 200px !important; min-width: 0 !important;
+      font: 10.5px/1.4 ${MUSEO} !important; color: #22303f !important;
+    }
+    #npsdb-bar[data-kind="done"] #npsdb-note { color: #156141 !important; font-weight: bold !important; }
+    #npsdb-bar[data-kind="info"] #npsdb-note { color: #4a5a6a !important; }
+    #npsdb-bar[data-kind="warn"] #npsdb-note { color: #7a2b2b !important; }
+    /* The wait between pages, drawn rather than counted down. It keeps its
+       place while nothing is pending so the bar does not change height. */
+    #npsdb-track {
+      flex: 0 0 110px !important; height: 7px !important;
       border: 1px solid #bcd3ec !important; border-radius: 4px !important;
       background: #dce8f6 !important; overflow: hidden !important;
     }
-    /* No transform declared here: an author !important beats an inline one,
-       and declaring it would make the fill unmovable from script. */
+    /* No transform declared: an author !important beats an inline one, and
+       declaring it here would make the fill unmovable from script. */
     #npsdb-fill {
       display: block !important; width: 100% !important; height: 100% !important;
       transform-origin: left center !important;
       background: linear-gradient(#5b9bd9, #2367B5) !important;
     }
-    #npsdb[data-kind="done"] #npsdb-fill {
+    #npsdb-bar[data-kind="done"] #npsdb-fill {
       background: linear-gradient(#2fa86f, #1d774f) !important;
     }
-    #npsdb-note {
-      margin-top: 4px !important; padding-top: 4px !important;
-      border-top: 1px solid #cfe0f2 !important;
-      font: 10.5px/1.35 ${MUSEO} !important; color: #22303f !important;
-    }
-    #npsdb[data-kind="done"] #npsdb-note { color: #156141 !important; font-weight: bold !important; }
-    #npsdb[data-kind="info"] #npsdb-note { color: #4a5a6a !important; }
-    #npsdb[data-kind="warn"] #npsdb-note { color: #7a2b2b !important; }
     /* The Safety Deposit Box's "Remove 1": template.css .button-default__2020
        + .button-yellow__2020 plus safetydeposit.css .sdb-remove1, copied
        declaration for declaration. The four inset layers are the bevel; drop
        one and it looks flat and nearly right, which is worse than different. */
     #npsdb-btn {
-      display: block !important; width: 100% !important;
-      margin: 7px 0 0 !important; padding: 3px 10px 7px !important;
+      flex: none !important; display: block !important;
+      margin: 0 !important; padding: 3px 14px 7px !important;
       cursor: pointer !important; position: relative !important;
       overflow: hidden !important; outline: none !important;
       text-align: center !important; white-space: nowrap !important;
@@ -742,13 +807,6 @@
                   inset 0 2px 0 1px rgba(253,249,220,1),
                   0 0 0 2px rgba(0,0,0,1) !important;
     }
-    #npsdb-btn:disabled {
-      cursor: not-allowed !important; color: #7b7b7b !important;
-      background: linear-gradient(#efefef, #dcdcdc) !important;
-      box-shadow: inset 0 0 0 1px rgba(255,255,255,1),
-                  inset 0 -2px 2px 2px rgba(0,0,0,0.07),
-                  0 0 0 2px rgba(0,0,0,0.45) !important;
-    }
   `;
 
   function injectStyles() {
@@ -759,21 +817,7 @@
     (document.head || document.documentElement).appendChild(style);
   }
 
-  // -------------------------------------------------------------------- the panel
-
-  // Short forms for the panel's figures. A box can be worth ten figures and
-  // the panel is 150px wide, which is a deliberate constraint - it has to sit
-  // in the margin of a 1000px content column - so the row shows "1.23b" and
-  // the tooltip shows every digit. Rounded down rather than to nearest: a box
-  // reading 1.23b that is actually worth 1.2299b has been flattered once
-  // already by every price in it being a guess.
-  function compact(n) {
-    if (!Number.isFinite(n)) return "\u2014";
-    if (n >= 1e9) return `${Math.floor(n / 1e7) / 100}b`;
-    if (n >= 1e6) return `${Math.floor(n / 1e4) / 100}m`;
-    if (n >= 1e4) return `${Math.floor(n / 100) / 10}k`;
-    return intl.format(n);
-  }
+  // ---------------------------------------------------------------------- the bar
 
   function ago(at) {
     const mins = Math.max(0, Math.round((Date.now() - at) / 60000));
@@ -785,29 +829,48 @@
     return `${days}d ago`;
   }
 
-  let panel = null;
+  let bar = null;
   let vPage = null;
-  let vBox = null;
+  let vSdb = null;
   let elFill = null;
   let elNote = null;
   let btn = null;
 
-  function addRow(parent, label, hint) {
-    const row = el("div", "npsdb-row");
+  function addStat(parent, label, hint) {
+    const stat = el("div", "npsdb-stat");
     const k = el("span", "k", label);
     if (hint) k.title = hint;
-    const v = el("span", "v", "\u2014");
-    row.appendChild(k);
-    row.appendChild(v);
-    parent.appendChild(row);
+    const v = el("span", "v", "—");
+    stat.appendChild(k);
+    stat.appendChild(v);
+    parent.appendChild(stat);
     return v;
+  }
+
+  // Above the SDB's own app rather than inside it. The table is drawn by the
+  // page's own framework, which owns every node under it and will throw away
+  // anything of ours that it finds there the next time it redraws a row; the
+  // element before that root is nobody's but ours.
+  function anchor() {
+    return (
+      document.getElementById("sdb-vue-app") ||
+      document.querySelector(".sdb-header-bar") ||
+      document.querySelector(SEL.table) ||
+      document.body
+    );
+  }
+
+  function place() {
+    const where = anchor();
+    if (where === document.body || !where.parentNode) where.appendChild(bar);
+    else where.parentNode.insertBefore(bar, where);
   }
 
   function build() {
     injectStyles();
 
-    panel = el("div");
-    panel.id = "npsdb";
+    bar = el("div");
+    bar.id = "npsdb-bar";
 
     const head = el("div");
     head.id = "npsdb-head";
@@ -817,21 +880,21 @@
     title.id = "npsdb-title";
     head.appendChild(dot);
     head.appendChild(title);
-    panel.appendChild(head);
+    bar.appendChild(head);
 
     const body = el("div");
     body.id = "npsdb-body";
 
-    vPage = addRow(body, "This page", "What the rows on screen come to, NP only");
-    vBox = addRow(body, "Whole box", "The total from the last full walk of the box");
+    vPage = addStat(body, "This page", "What the rows on screen come to, NP only");
+    vSdb = addStat(body, "Whole SDB", "The total from the last full walk of the SDB");
 
-    const bar = el("div");
-    bar.id = "npsdb-bar";
+    const track = el("div");
+    track.id = "npsdb-track";
     elFill = el("span");
     elFill.id = "npsdb-fill";
     elFill.style.transform = "scaleX(0)";
-    bar.appendChild(elFill);
-    body.appendChild(bar);
+    track.appendChild(elFill);
+    body.appendChild(track);
 
     elNote = el("div");
     elNote.id = "npsdb-note";
@@ -843,59 +906,75 @@
     btn.addEventListener("click", () => (walking ? stopWalk() : startWalk()));
     body.appendChild(btn);
 
-    panel.appendChild(body);
-    (document.body || document.documentElement).appendChild(panel);
+    bar.appendChild(body);
+    place();
   }
 
+  // The figure in full, where the corner panel would have had to shorten it.
   function setFigure(v, total) {
     if (!Number.isFinite(total)) {
-      v.textContent = "\u2014";
+      v.textContent = "—";
       v.title = "";
       return;
     }
-    v.textContent = compact(total);
+    v.textContent = `${intl.format(total)} NP`;
     v.title = `${intl.format(total)} NP`;
   }
 
   function setNote(text, kind) {
-    if (!panel) build();
+    if (!bar) build();
     elNote.textContent = text || "";
     elNote.hidden = !text;
-    panel.dataset.kind = kind || "info";
+    bar.dataset.kind = kind || "info";
   }
 
   function render() {
-    if (!panel) build();
-    panel.dataset.running = walking ? "1" : "0";
-    btn.textContent = walking ? "Stop" : "Re-scan the box";
+    if (!bar) build();
+    bar.dataset.running = walking ? "1" : "0";
+    btn.textContent = walking ? "Stop" : "Re-scan Full SDB";
     btn.title = walking
-      ? "Stops after the page in hand; what has been read so far is kept"
-      : "Walks every page of the box, a few seconds apart, and prices the lot";
+      ? "Stops the walk after the page in hand"
+      : "Walks every page of the SDB, a few seconds apart, and prices the lot";
   }
 
-  // The bar drains over the wait and resolves when it is up. It is also the
-  // only thing that answers Stop promptly: a walk that is between pages is
-  // sitting in here, so the resolve is checked against the run's own token
-  // rather than assumed to still be wanted.
+  // The wait between pages: a timer that resolves it, and an animation frame
+  // that draws it. Two clocks for one wait, because they want opposite
+  // things.
+  //
+  // The drain was drawn from requestAnimationFrame alone at first, and the
+  // walk was the slowest thing in the folder for a day before the reason
+  // turned up: a hidden tab fires no animation frames at all, so a wait only
+  // advanced while you were looking at it. Switch to another tab for a minute
+  // and the walk waited a minute. The timer is what the walk actually runs
+  // on - a background tab throttles those to about a second, which is nothing
+  // against a wait of several - and the frame only moves the bar.
+  //
+  // It is also what answers Stop promptly: a walk that is between pages is
+  // sitting in here, so both halves check the run's own token rather than
+  // assuming they are still wanted.
   function drawnWait(ms) {
     return new Promise((resolve) => {
       const started = Date.now();
       const token = runToken;
-      function frame() {
-        const left = Math.max(0, ms - (Date.now() - started));
+      let frame = 0;
+
+      function draw() {
+        frame = 0;
         if (token !== runToken) {
           elFill.style.transform = "scaleX(0)";
-          resolve();
           return;
         }
+        const left = Math.max(0, ms - (Date.now() - started));
         elFill.style.transform = `scaleX(${(left / ms).toFixed(4)})`;
-        if (left <= 0) {
-          resolve();
-          return;
-        }
-        requestAnimationFrame(frame);
+        if (left > 0) frame = requestAnimationFrame(draw);
       }
-      frame();
+      draw();
+
+      setTimeout(() => {
+        if (frame) cancelAnimationFrame(frame);
+        elFill.style.transform = "scaleX(0)";
+        resolve();
+      }, ms);
     });
   }
 
@@ -920,7 +999,7 @@
   const PAGE_KEYS = ["page", "pg", "p", "pageno", "page_number", "pagenumber"];
   const OFFSET_KEYS = ["offset", "start", "skip", "from", "first"];
   // How many items a page holds, where the request says so. Changing this is
-  // what makes a walk of a large box bearable - see CONFIG.WALK_PER_PAGE.
+  // what makes a walk of a large SDB bearable - see CONFIG.WALK_PER_PAGE.
   const SIZE_KEYS = ["per_page", "perPage", "page_size", "pageSize", "limit", "count"];
   // Which pool of items the request is for, where it says. The SDB's NP/NC
   // tabs are a parameter on its own request, so a replay inherits the tab you
@@ -980,7 +1059,7 @@
     return "";
   }
 
-  // How many pages the box says it has, where it says. A walk that knows this
+  // How many pages the SDB says it has, where it says. A walk that knows this
   // stops on the last page instead of on the first page that repeats.
   function pagesIn(data) {
     const where = data?.data?.pagination || data?.pagination || data?.meta || data;
@@ -1065,14 +1144,14 @@
       perPage: count || 30,
     };
     console.info(
-      `${TAG} the box's own item request is ${feed.method} ${feed.url.replace(/^https?:\/\/[^/]+/, "")}`
+      `${TAG} the SDB's own item request is ${feed.method} ${feed.url.replace(/^https?:\/\/[^/]+/, "")}`
       + ` \u2014 ${count} items a page, page knob ${feed.knob ? `${feed.knob.where} ${feed.knob.name} (${feed.knob.style}, from ${feed.knob.base})` : "not recognised"}`
     );
   }
 
   // Sets the knob to what the walk wants and hands back a request to make.
-  // The stride is the walk's own, not the feed's: a page of the box says how
-  // big a page of the box is, and the figure captured when the script loaded
+  // The stride is the walk's own, not the feed's: a page of the SDB says how
+  // big a page of the SDB is, and the figure captured when the script loaded
   // was a page that may have been the last one.
   function pageRequest(index, stride) {
     const knob = feed.knob;
@@ -1122,8 +1201,8 @@
 
   // ------------------------------------------------------------- reading one page
 
-  // Index 0 is the first page of the box, whichever page you happen to be
-  // looking at: a walk of the whole box that started in the middle would be a
+  // Index 0 is the first page of the SDB, whichever page you happen to be
+  // looking at: a walk of the whole SDB that started in the middle would be a
   // walk of part of it.
   //
   // What a replay cannot do is drop a filter. The request being replayed is
@@ -1135,13 +1214,13 @@
     if (feed?.kind === "json") {
       const { url, init } = pageRequest(index, stride);
       const res = await realFetch(url, init);
-      if (!res.ok) throw new Error(`the box answered ${res.status} for page ${index + 1}`);
+      if (!res.ok) throw new Error(`the SDB answered ${res.status} for page ${index + 1}`);
       const data = await res.json();
       const items = itemsIn(data);
       return { items: items || [], guessed: false, pages: pagesIn(data) };
     }
 
-    // No feed: a box served as markup. The page walked is this page with its
+    // No feed: an SDB served as markup. The page walked is this page with its
     // page number moved - built from the url you are on rather than from a
     // bare path, so a category or a sort in the address goes along with it
     // instead of being quietly dropped halfway through a scan. "page" is what
@@ -1152,7 +1231,7 @@
     url.searchParams.set("page", String(index + 1));
     url.searchParams.set("offset", String(index * stride));
     const res = await realFetch(url.toString(), { credentials: "same-origin" });
-    if (!res.ok) throw new Error(`the box answered ${res.status} for page ${index + 1}`);
+    if (!res.ok) throw new Error(`the SDB answered ${res.status} for page ${index + 1}`);
     const doc = new DOMParser().parseFromString(await res.text(), "text/html");
     const rows = Array.from(doc.querySelectorAll(`${SEL.table} tr`)).slice(1);
     const items = [];
@@ -1168,6 +1247,10 @@
   // ------------------------------------------------------------- pricing the page
 
   const qtyByIdOnScreen = new Map();
+  // Whether itemdb has answered for the page on screen. Until it has, a row
+  // with nothing known is left alone; afterwards an unknown item is genuinely
+  // unknown and says so, and a repaint has to keep saying it.
+  let answered = false;
 
   function paint(byId, final) {
     let total = 0;
@@ -1216,6 +1299,7 @@
     try {
       const fresh = await fetchPrices(ids);
       clearError();
+      answered = true;
       for (const [id, item] of Object.entries(fresh)) cachePut(id, item);
       cacheSave();
       // The cache fills in for anything itemdb left out of this answer but
@@ -1264,7 +1348,7 @@
     let trouble = null;
     let stuck = false;
     let ended = false;
-    // How many pages the box says it has, once it has said so. Until then the
+    // How many pages the SDB says it has, once it has said so. Until then the
     // walk is going until something stops it, which is what the note shows.
     let says = 0;
 
@@ -1286,15 +1370,15 @@
         break;
       }
 
-      // Which page this was, as the box itself describes it. Two pages with
+      // Which page this was, as the SDB itself describes it. Two pages with
       // the same first id, last id and length are the same page.
       const print = `${got.items[0].id}:${got.items[got.items.length - 1].id}:${got.items.length}`;
       if (prints.has(print)) {
-        // A box that clamps a request past its last page sends the last page
+        // An SDB that clamps a request past its last page sends the last page
         // again, which is the end of the walk and nothing to report. The same
         // thing on the second request is the page knob doing nothing, which
         // is worth saying out loud, since the figure that follows would
-        // otherwise be one page of a box presented as all of it.
+        // otherwise be one page of an SDB presented as all of it.
         if (i === 1) stuck = true;
         else ended = true;
         break;
@@ -1307,7 +1391,7 @@
       for (const it of got.items) seen.set(it.id, Math.max(seen.get(it.id) || 0, it.qty));
 
       if (seen.size >= CONFIG.MAX_ITEMS) break;
-      // The box's own count of its pages, where it gives one: the walk ends
+      // The SDB's own count of its pages, where it gives one: the walk ends
       // on the last page rather than on the first page to come back twice.
       if (says && i + 1 >= says) {
         ended = true;
@@ -1359,7 +1443,7 @@
       setNote(trouble, "warn");
     } else if (stuck) {
       setNote(
-        `Read one page of ${seen.size} items \u2014 the box would not turn the page.`,
+        `Read one page of ${seen.size} items \u2014 the SDB would not turn the page.`,
         "warn"
       );
     } else {
@@ -1372,13 +1456,13 @@
         + (caveats.length ? ` (${caveats.join(", ")})` : ""),
         "done"
       );
-      setFigure(vBox, total);
-      // Only a walk that ran to the end of the box is the box's total. A walk
+      setFigure(vSdb, total);
+      // Only a walk that ran to the end of the SDB is the SDB's total. A walk
       // that stopped on a cap, or on a page that would not turn, is a part of
       // it, and saving a part as the whole would have the panel quoting it
       // back for days.
       if (ended && pricedAll) {
-        writeJSON(BOX_KEY, {
+        writeJSON(SCAN_KEY, {
           at: Date.now(), pages, items: seen.size, total, guessed, pool: feed?.pool || "",
         });
       }
@@ -1530,27 +1614,51 @@
     build();
     render();
 
-    const box = lastBox();
-    if (box) {
-      setFigure(vBox, box.total);
+    const scan = lastScan();
+    if (scan) {
+      setFigure(vSdb, scan.total);
       setNote(
-        `${box.pages} page${box.pages === 1 ? "" : "s"}, ${intl.format(box.items)} items`
-        + (box.pool ? ` (${box.pool} only)` : "")
-        + ` \u2014 ${ago(box.at)}`,
+        `${scan.pages} page${scan.pages === 1 ? "" : "s"}, ${intl.format(scan.items)} items`
+        + (scan.pool ? ` (${scan.pool} only)` : "")
+        + ` \u2014 ${ago(scan.at)}`,
         "info"
       );
     } else {
       setNote("No full scan yet.", "info");
     }
 
-    // A box that was served as markup rather than fetched has no feed to wait
-    // for, and four seconds is long enough to tell the two apart: a page that
+    // An SDB served as markup rather than fetched has no feed to wait for,
+    // and four seconds is long enough to tell the two apart: a page that
     // fetches its own items does it as it loads, not half a minute later.
     setTimeout(() => {
       if (sawFeed || !sdbRows().length) return;
       console.info(`${TAG} no item request seen; pricing this page off its own markup`);
       priceOnScreen();
     }, 4000);
+
+    setInterval(keepUp, 1500);
+  }
+
+  // Two things the page can undo, checked on a slow interval rather than
+  // watched: the page's own framework redraws rows whenever anything is
+  // selected or sorted, and takes the prices in them with it; and a page that
+  // rebuilds itself after loading can throw the bar away with everything else
+  // (the Daily Timers panel learned this the same way).
+  //
+  // Both repairs are cheap and silent. The prices are repainted out of the
+  // cache, which is where the ones on screen came from anyway, and nothing is
+  // asked of itemdb to put a row back.
+  function keepUp() {
+    if (bar && !bar.isConnected) place();
+
+    const rows = sdbRows();
+    if (!rows.length) return;
+    const missing = rows.some((row) => rowItemId(row) && !row.querySelector(".idb-price"));
+    if (!missing) return;
+
+    const ids = rows.map(rowItemId).filter(Boolean);
+    const held = fromCache(ids);
+    if (Object.keys(held).length || answered) paint(held, answered);
   }
 
   if (document.readyState === "loading") {
