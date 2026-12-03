@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      3.6
+// @version      3.7
 // @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a price on every row, a total for the page, a button that walks the whole SDB and totals it, and a sortable breakdown of every item you own with NP and donation-point values. It reads and prices; it moves nothing.
 // @author       Austin Ryder
 // @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2) - the prices, their wording, and the API this is built on
@@ -1982,16 +1982,59 @@
     return numbered.length ? Math.max(...numbered) : 1;
   }
 
+  // Which page the pager says is the current one, and how many rows the SDB
+  // has drawn. Between them they are how a turn is noticed: the request is
+  // the usual sign of one, but a page the SDB already holds arrives without
+  // one, and the table changing is the thing that actually matters.
+  function activePage() {
+    const button = document.querySelector(".sdb-pagination-btn.active");
+    const said = button && Number(button.textContent.trim());
+    return Number.isFinite(said) ? said : 0;
+  }
+
+  const firstRowId = () => {
+    const rows = sdbRows();
+    for (const row of rows) {
+      const id = rowItemId(row);
+      if (id) return id;
+    }
+    return null;
+  };
+
+  // Waits for the SDB to show a different page: a new reply, a new page
+  // number, or a different first row - whichever happens first. Polled
+  // rather than hooked, because the three can arrive in any order and in a
+  // page the SDB had in hand, two of them never arrive at all.
+  async function waitForTurn(was, ms = 25_000) {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 200));
+      if (
+        feedTick !== was.tick ||
+        (activePage() && activePage() !== was.page) ||
+        (firstRowId() && firstRowId() !== was.first)
+      ) {
+        // A moment for the rest of the rows to land behind the first.
+        await new Promise((r) => setTimeout(r, 350));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const snapshot = () => ({ tick: feedTick, page: activePage(), first: firstRowId() });
+
   // The scan you can watch: it sets the SDB's page size to the largest it
   // offers, turns its pages with its own Next button, and lets the SDB draw
-  // each one. Nothing here reads a page itself - the page's own request is
-  // what fetches it, the watcher picks that up, and the ordinary pricing path
-  // prices what has just appeared - so this half of the script does little
-  // more than press things and wait.
+  // each one. Nothing here fetches a page - the SDB's own request does that,
+  // the watcher picks it up, and the ordinary pricing path prices what has
+  // appeared - so this half of the script does little more than press things
+  // and wait.
   //
-  // It is the slower of the two scans by some way, and that is the trade: a
-  // redraw a page in exchange for a scan whose progress is the table in front
-  // of you rather than a number in a bar.
+  // What it counts is what is on the table in front of you, read back out of
+  // the rows. The reply would be richer, but a page the SDB had in hand
+  // arrives without a reply at all, and a scan that counted only replies
+  // would skip those pages in silence.
   async function screenWalk(token) {
     const seen = new Map();
     let pages = 0;
@@ -1999,12 +2042,13 @@
     let ended = false;
     let empty = false;
     let running = 0;
+    let why = "the last page";
 
     try {
-      // The page size first, because every page turned at thirty is three
+      // The page size first, because every page turned at thirty is five
       // turns that could have been one. The SDB keeps its own list of sizes
-      // and ignores anything else, so the largest it offers is the one to ask
-      // for.
+      // and ignores anything else, so the largest it offers is the one to
+      // ask for.
       const select = pageSizeSelect();
       const sizes = select
         ? [...select.options].map((o) => Number(o.value)).filter((n) => Number.isFinite(n) && n > 0)
@@ -2012,77 +2056,109 @@
       const biggest = sizes.length ? Math.max(...sizes) : 0;
       if (select && biggest && Number(select.value) !== biggest) {
         setNote(`Setting the page size to ${biggest}…`, "info");
+        const was = snapshot();
         select.value = String(biggest);
         // Both events, because a framework may be listening for either.
         select.dispatchEvent(new Event("input", { bubbles: true }));
         select.dispatchEvent(new Event("change", { bubbles: true }));
-        await nextFeed();
+        await waitForTurn(was);
       }
 
       // And start at the beginning, wherever you happened to be.
       const first = firstPageButton();
       if (first && !first.classList.contains("active")) {
         setNote("Back to page one…", "info");
+        const was = snapshot();
         first.click();
-        await nextFeed();
+        await waitForTurn(was);
       }
     } catch (err) {
-      return { pages: 0, seen, trouble: err.message, stuck: false, empty: false, ended: false, guessed: false, pricedAll: false };
+      console.warn(`${TAG} scan: ${err.message}`);
+      return {
+        pages: 0, seen, trouble: err.message,
+        stuck: false, empty: false, ended: false, guessed: false, pricedAll: false,
+      };
     }
 
     while (token === runToken && pages < CONFIG.MAX_PAGES) {
-      // The page on screen has already been fetched by the SDB and priced by
-      // the ordinary path; this waits for that to finish rather than reading
-      // the figures a moment too early.
+      // What the SDB has just drawn, read off the rows. The reply that drew
+      // them has already been logged with more in it than this; this is the
+      // count, and the count is of what is actually on screen.
       await lastPricing;
       if (token !== runToken) break;
 
-      const items = lastFeedItems;
-      if (!items.length) {
+      const facts = sdbRows().map(rowFacts).filter(Boolean);
+      if (!facts.length) {
         if (!pages) empty = true;
         ended = true;
+        why = "an empty page";
         break;
       }
+      logItems(facts);
 
       pages += 1;
-      for (const it of items) seen.set(it.id, Math.max(seen.get(it.id) || 0, it.qty));
-      if (seen.size >= CONFIG.MAX_ITEMS) break;
+      for (const it of facts) seen.set(it.id, Math.max(seen.get(it.id) || 0, it.qty));
 
       const says = pagesOnScreen();
+      const here = activePage() || pages;
       running = 0;
       for (const [id, qty] of seen) running += rowValue(cached(id), qty);
       setFigure(vSdb, running);
-      progress = `page ${pages}${says > 1 ? ` of ${says}` : ""}`;
+      progress = `page ${here}${says > 1 ? ` of ${says}` : ""}`;
       render();
       setNote(
-        `Page ${pages}${says > 1 ? ` of ${says}` : ""} — ${intl.format(seen.size)} items,`
+        `Page ${here}${says > 1 ? ` of ${says}` : ""} — ${intl.format(seen.size)} items,`
         + ` ${intl.format(running)} NP so far`,
         "info"
       );
-      setProgress(pages, says);
+      setProgress(here, says);
       renderSheet();
       console.info(
-        `${TAG} scan: page ${pages}${says > 1 ? ` of ${says}` : ""}`
-        + ` — ${items.length} item${items.length === 1 ? "" : "s"}`
+        `${TAG} scan: page ${here}${says > 1 ? ` of ${says}` : ""}`
+        + ` — ${facts.length} item${facts.length === 1 ? "" : "s"},`
+        + ` ${seen.size} so far`
       );
 
-      const next = nextButton();
-      if (!next || next.disabled) {
+      if (seen.size >= CONFIG.MAX_ITEMS) {
+        why = "the item cap";
+        break;
+      }
+      if (says > 1 && here >= says) {
         ended = true;
+        why = "the last page";
+        break;
+      }
+
+      const next = nextButton();
+      if (!next) {
+        ended = true;
+        why = "no Next button";
+        break;
+      }
+      if (next.disabled) {
+        ended = true;
+        why = "Next was disabled";
         break;
       }
 
       await drawnWait(waitSpan(), says <= 1);
       if (token !== runToken) break;
+
+      const was = snapshot();
       next.click();
-      try {
-        await nextFeed();
-      } catch (err) {
-        trouble = err.message;
-        console.warn(`${TAG} scan: ${err.message}`);
+      if (!(await waitForTurn(was))) {
+        trouble = `the SDB did not turn past page ${here}`;
+        why = "the page did not turn";
+        console.warn(`${TAG} scan: ${trouble}`);
         break;
       }
     }
+
+    console.info(
+      `${TAG} scan: stopped after ${pages} page${pages === 1 ? "" : "s"} — ${
+        token === runToken ? why : "you pressed Stop"
+      }`
+    );
 
     // Put the view back where it was found. One more page turn, which is
     // cheap against being left on page twenty-one of your own SDB.
@@ -2138,28 +2214,17 @@
     };
   }
 
-  // Anything waiting for the SDB to answer. The on-screen scan turns the
-  // page by pressing the SDB's own Next and then waits here for the reply,
-  // rather than racing the page's own framework to the DOM.
-  let feedWaiters = [];
+  // Counted up every time the SDB answers with items. The on-screen scan
+  // watches this rather than holding a promise, because a reply is only one
+  // of the two ways a page can turn: a page the SDB already has in hand
+  // arrives with no request at all, and a scan waiting for a request that
+  // never comes would stop after the first page with nothing to show for
+  // itself.
+  let feedTick = 0;
   let lastFeedItems = [];
   // The pricing that the last page kicked off, so a scan can wait for the
   // figures rather than reading them a moment too early.
   let lastPricing = Promise.resolve();
-
-  function nextFeed(ms = 25_000) {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        feedWaiters = feedWaiters.filter((w) => w !== waiter);
-        reject(new Error("the SDB did not answer in 25s"));
-      }, ms);
-      const waiter = (items) => {
-        clearTimeout(timer);
-        resolve(items);
-      };
-      feedWaiters.push(waiter);
-    });
-  }
 
   function inspectReply(req, text) {
     if (!text || typeof text !== "string" || !text.includes("{")) return;
@@ -2181,9 +2246,7 @@
     renderSheet();
     sawFeed = true;
     lastFeedItems = items;
-    const waiting = feedWaiters;
-    feedWaiters = [];
-    for (const waiter of waiting) waiter(items);
+    feedTick += 1;
     // The reply can beat the table it is going to fill, so the pricing waits
     // for rows to exist rather than assuming they do.
     whenTable(() => {
