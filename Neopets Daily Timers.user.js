@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.18
+// @version      3.19
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -1161,12 +1161,11 @@
       // has been used at all is the thing worth knowing.
       type: "daily",
       on: true,
-      note: "One errand a twelve-hour window (the well allows seven wishes, 21 NP each). \"Wish Count: 0\" on the well's page is the reset, and the only thing this row treats as one: a zero seen there starts the twelve hours, and the row comes back when they are up. No NST hour is assumed \u2014 the grant drifts, and the page says when it has happened.",
+      note: "One errand a twelve-hour window (the well allows seven wishes, 21 NP each). The grants are twelve hours apart at about 8:00 AM and 8:00 PM NST, which is what this row counts to, and \"Wish Count: 0\" on the well's page is the reset itself: a zero clears the row whatever the clock says. The hours slip a few seconds a day, so the row keeps how far they have drifted and moves it only when a visit proves the clock wrong \u2014 Ready on the row and a count on the well means the grant is later than this; a zero before the row expected one means it is earlier.",
       // Not midnight, like every other daily here: the well's day is the
-      // twelve hours from the last grant it was seen to make. See
-      // wellWindowEnd.
+      // twelve hours between its grants. See wellPhase.
       resetsIn: msUntilWellGrant,
-      resetsAt: "twelve hours from the last empty well this row saw",
+      resetsAt: "about 8:00 AM / 8:00 PM NST, as this row has them drifting",
       spanWords: "this window",
       settled() {
         // The well's own figure, read as a yes or no rather than as a tally.
@@ -1192,33 +1191,53 @@
         // held shut for a minute and says why, rather than being marked off
         // until tonight or left sitting on Ready through a door that is shut.
         //
-        // The base is deliberately not touched here. Collecting means the
-        // grant has not finished, so there is no window to start yet; the
-        // zero that follows it is what dates the new one.
+        // The drift is deliberately not touched here. Collecting is the
+        // grant in progress, which says the hours are about right, and the
+        // zero a minute later is the reading worth having.
         if (WELL_COLLECTING_RE.test(said)) {
           return { why: "wishes are being collected", until: WELL_COLLECTING_HOLD_MS };
         }
 
         const m = said.match(/Wish\s*Count:\s*(\d+)/i);
         if (!m) return null;
-        if (Number(m[1]) > 0) return true;
+        const { since, until } = wellPhase();
 
-        // Zero: a wiped slate. This is the reset, and it is the only thing
-        // that is - not the clock, which has no hours of its own, and not a
-        // wish of yours going through, which says nothing about the window
-        // turning over. So the row clears, which readSettled does for a row
-        // it was still holding.
+        if (Number(m[1]) > 0) {
+          // A count, on a row that is not holding anything shut, within a
+          // couple of hours of a grant this row thought had already
+          // happened: the grant has not happened. That is the one thing a
+          // visit can prove about the clock, so the expected grant moves a
+          // quarter of an hour out and the row counts to that.
+          //
+          // All three conditions matter. A row still holding its mark has
+          // already accounted for this count. A count hours from any grant
+          // is about your wishing and says nothing about the hours. And the
+          // step is small on purpose: the drift it is correcting is seconds
+          // a day, so a look that is wrong should cost fifteen minutes of
+          // patience, not an hour.
+          if (!liveTimer("wishingwell") && since < WELL_NEAR_MS) {
+            setWellDrift(
+              wellDrift() + since + WELL_DRIFT_STEP_MS,
+              "Ready here, but the well had not granted"
+            );
+          }
+          return true;
+        }
+
+        // Zero: a wiped slate, and the grant itself. The row clears, which
+        // readSettled does for a row it was still holding.
         //
-        // It also dates the window, every time it is seen. A zero puts the
-        // grant at or before this moment, so a window from here is the
-        // earliest the next grant can be, and that is what a mark made after
-        // this reading should run to.
-        //
-        // This used to re-date only a zero that was news, and a stale phase
-        // could then cut a window to five minutes - see the note above
-        // wellWindowEnd. An idle zero walking the window later is the safe
-        // direction and costs nothing.
-        setWellBase(Date.now(), "the well was empty when this row looked");
+        // And if the row was still holding one - it thought the window was
+        // in use - while the next grant was not due for a while yet, the
+        // hours are running late: pull the drift back to the moment the
+        // grant actually happened. The same guard as above, the other way
+        // round, so a zero at four in the afternoon says nothing.
+        if (liveTimer("wishingwell") && until <= WELL_NEAR_MS) {
+          setWellDrift(
+            wellDrift() - until,
+            "the well had granted before this row expected it"
+          );
+        }
         return false;
       },
     },
@@ -1688,35 +1707,94 @@
   // they are granted every ungranted wish from the previous twelve hours is
   // wiped and the well starts clean.
   //
-  // Those two hours used to be in here as constants, which was the whole
-  // trouble: the 8:00 was read in February 2026 and drifts a few seconds
-  // later every day, so the row needed a pad on top, and a pad is wrong in
-  // both directions by turns. A fixed quarter of an hour was early. Three
-  // quarters was late. A pad learned from the page converged on the drift and
-  // then had to keep converging, for ever, on a number nobody publishes.
+  // So those are the hours this row counts to. The one thing it keeps is how
+  // far they have drifted: Jellyneo's note is that the 8:00 was read in
+  // February 2026 and slips a few seconds later every day, and seconds a day
+  // is a number to carry forward, not to re-learn from scratch every window.
   //
-  // None of it was necessary, because the well says when it has granted:
-  // "Wish Count: 0" is a wiped slate, and a wiped slate is the grant. So the
-  // clock here keeps no hours of its own. It keeps the moment a zero was last
-  // seen and counts one window from there - see wellWindowEnd.
+  // The version before this kept no hours at all. It took the moment a zero
+  // was last seen on the page and counted twelve hours from there, which is
+  // exact when you have just looked and nonsense when you have not: look at
+  // 20:50 and the row has tomorrow's morning grant landing at 08:50. The
+  // clock was only ever as good as your last visit, so it kept wanting
+  // another one - which is a great deal to ask about a thing that happens
+  // twice a day at a time nobody disputes.
   //
-  // Every zero re-dates it, which is the fix for a window that ran out
-  // minutes after it started. The first cut re-dated only a zero that was
-  // news - one found on a row still being held shut - to stop an idle visit
-  // walking the window later and later. But that left the stale phase in
-  // charge of the one case that matters. A base two days old puts its
-  // boundaries at 09:00 and 21:00; a zero read at 20:50 was not news, so the
-  // phase stood, and a wish at 20:55 marked the row off until 21:00 - five
-  // minutes, on a window that had barely been touched.
+  // The hours are the clock now, and the page only corrects it, in the one
+  // case where the page can prove the clock wrong: the row says Ready, you
+  // look, and the well's count is not zero. The grant this row was counting
+  // to has not happened, so the drift moves the expected grant a quarter of
+  // an hour further out and the row counts to that. A zero found before the
+  // row expected one proves the opposite, and the drift comes back to the
+  // moment it actually happened. Both corrections are small, both are rare,
+  // and neither of them asks you to go and look.
   //
-  // Walking the base later costs nothing, which is why that guard was not
-  // worth its keep. The clock's only job is to stop a mark expiring early; it
-  // never has to be right, because the reset itself is read off the page - a
-  // zero clears the row whatever the clock says. So the base leans late on
-  // purpose. The row would rather hold a mark an hour too long than send you
-  // to a well you have already emptied.
-  //
-  // What is stored is a single timestamp. Nothing else, and no NST hour.
+  // Jellyneo's hours, NST. Not configurable: a wrong hour here is not a
+  // setting, it is a reading of the page, and the drift is how a reading
+  // gets in.
+  const WELL_HOURS = [8, 20];
+  const WELL_DRIFT_KEY = "np_timers_welldrift";
+  // How far the drift may run from those hours. A few seconds a day against
+  // a cap of two hours is years of slip; anything past that is not drift but
+  // a schedule that has moved, and a schedule that has moved wants somebody
+  // to read Jellyneo again, not a number quietly creeping towards it.
+  const WELL_DRIFT_CAP_MS = 2 * HOUR * 60 * 1000;
+  // How much further out a disappointed look pushes the expected grant.
+  // Fifteen minutes: long enough that three looks do not walk it an hour,
+  // short enough to be the next thing you check anyway.
+  const WELL_DRIFT_STEP_MS = 15 * 60 * 1000;
+  // How close to the expected grant a reading has to be to say anything
+  // about it. A count on the well at four in the afternoon is about your
+  // wishing, not about when the grant is.
+  const WELL_NEAR_MS = 2 * HOUR * 60 * 1000;
+  // The well's own words between rounds, and how long to hold the row for
+  // when it says them. A minute because that is the scale of the thing - the
+  // round opens when the collecting finishes - and because a hold that is too
+  // short only costs another look at a page that is already open.
+  const WELL_COLLECTING_RE = /wishes\s+are\s+being\s+collected/i;
+  const WELL_COLLECTING_HOLD_MS = 60_000;
+
+  // The phase-off-a-sighting store, which nothing reads any more.
+  try {
+    localStorage.removeItem("np_timers_wellbase");
+  } catch {
+    /* a store that cannot be written cannot be tidied either */
+  }
+
+  function wellDrift() {
+    const held = readJSON(WELL_DRIFT_KEY, null);
+    const ms = held && Number.isFinite(held.ms) ? held.ms : 0;
+    return Math.min(Math.max(ms, 0), WELL_DRIFT_CAP_MS);
+  }
+
+  // Never below zero: a grant a minute before Jellyneo's hour would have the
+  // row ready a minute late, which costs a refresh, where a row ready early
+  // sends you to a well that has not granted.
+  function setWellDrift(ms, why) {
+    const kept = Math.min(Math.max(Math.round(ms), 0), WELL_DRIFT_CAP_MS);
+    if (kept === wellDrift()) return;
+    writeJSON(WELL_DRIFT_KEY, { ms: kept, at: Date.now() });
+    console.info(
+      `${TAG} wishingwell: grants read as ${Math.round(kept / 60000)} min after`
+      + ` ${WELL_HOURS.map((h) => `${h}:00`).join(" / ")} NST (${why})`
+    );
+  }
+
+  // Where we are between the two grants: how long since the last one was due
+  // and how long until the next, both in NST and both with the drift on top.
+  function wellPhase() {
+    const now = nstSecondsIntoDay() * 1000;
+    const day = 86400 * 1000;
+    const drift = wellDrift();
+    const marks = WELL_HOURS.map((h) => h * 3600 * 1000 + drift);
+    const next = marks.find((at) => at > now) ?? marks[0] + day;
+    const last = [...marks].reverse().find((at) => at <= now) ?? marks[marks.length - 1] - day;
+    return { since: now - last, until: next - now };
+  }
+
+  function msUntilWellGrant() {
+    return wellPhase().until;
+  }
   // The Haunted Woods Hunt's own sentence for a day that is spent, cut down
   // to the part of it that is a statement rather than atmosphere. The whole
   // line is "You've already collected everything to be found today. Come back
@@ -1741,52 +1819,6 @@
     // is open: the guard is "how long since bets were last on this form", and
     // a stale stamp would let a rebuild through.
     writeJSON(FC_SEEN_KEY, { at: Date.now(), placed });
-  }
-
-  const WELL_WINDOW_MS = 12 * HOUR * 60 * 1000;
-  // When a zero was last seen on the well's page: the phase of the window,
-  // and the only thing this row stores about the clock.
-  const WELL_BASE_KEY = "np_timers_wellbase";
-  // The well's own words between rounds, and how long to hold the row for
-  // when it says them. A minute because that is the scale of the thing - the
-  // round opens when the collecting finishes - and because a hold that is too
-  // short only costs another look at a page that is already open.
-  const WELL_COLLECTING_RE = /wishes\s+are\s+being\s+collected/i;
-  const WELL_COLLECTING_HOLD_MS = 60_000;
-
-  function wellBaseAt() {
-    const held = readJSON(WELL_BASE_KEY, null);
-    const at = held && Number.isFinite(held.at) ? held.at : 0;
-    // A base from the future, or from before this script existed, is a store
-    // that has been edited or a clock that has been moved. Ignore it rather
-    // than counting a window from it.
-    return at > 0 && at <= Date.now() ? at : 0;
-  }
-
-  // A zero has been read, which puts the grant at or before that moment and
-  // so starts a window here. Called with the moment of the reading, on every
-  // zero the row sees - see the row's settled() for why every one counts.
-  function setWellBase(at, why) {
-    writeJSON(WELL_BASE_KEY, { at });
-    console.info(`${TAG} wishingwell: window starts now (${why})`);
-  }
-
-  // The end of the window the last zero started. One window from the base,
-  // not a stepped multiple of it: a base that has gone stale should give a
-  // boundary in the past, which expires a mark, rather than the next tick of
-  // a phase nobody has confirmed in two days.
-  //
-  // With no base at all - a fresh install that has not seen the page - a
-  // window's length from now, which is the most honest guess available and is
-  // corrected by the first zero.
-  function wellWindowEnd() {
-    const base = wellBaseAt();
-    if (!base) return Date.now() + WELL_WINDOW_MS;
-    return base + WELL_WINDOW_MS;
-  }
-
-  function msUntilWellGrant() {
-    return Math.max(0, wellWindowEnd() - Date.now());
   }
 
   // A row's own day, and the words for it: three defaults in one place, so
