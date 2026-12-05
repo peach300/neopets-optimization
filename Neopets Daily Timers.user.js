@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.20
+// @version      3.21
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -258,6 +258,13 @@
   //       way as path. The Fruit Machine has two.
   //   textOnly: only the page's own words mark this row. Nothing you click on
   //       it counts, because one go is not the whole thing - see Dice-A-Roo.
+  //   countdown(): read how long is left off the page, in milliseconds, or
+  //       null where this page cannot say - the one source that works
+  //       forwards from what the site says is still to come rather than
+  //       backwards from something you did. Grave Danger and the Lair of the
+  //       Beast both print it. It outranks everything below and arms none of
+  //       it, since a page that states the whole position makes a click no
+  //       kind of evidence.
   //   pageOnly: likewise for a row read by countdown() - nothing you click is
   //       evidence, because the page already states the whole position. The
   //       training schools.
@@ -781,75 +788,70 @@
     { id: "omelette", name: "Giant Omelette", path: "/prehistoric/omelette.phtml", type: "daily", on: true },
 
     // The newest daily on this list, out of The Void Within in June 2026, and
-    // the one row here written without having read its page. What is below
-    // comes from Jellyneo's guide (?go=lair_of_the_beast, last updated
-    // November 28, 2026) and should be corrected by anyone who captures the
-    // real thing - in particular the two guesses named at the end.
+    // the best-evidenced row here, because the Lair prints how long is left.
+    // It is gated twice over - Orion's Epilogue finished and an account three
+    // months old - so it starts switched off like every row you have to earn.
     //
-    // It is gated twice over: Orion's Epilogue has to be finished and the
-    // account has to be three months old, so this row is off by default like
-    // every other row you have to earn. Turning it on is the only way the
-    // panel can know you have it.
+    // The whole activity is one page. /prehistoric/thebeast.phtml holds four
+    // steps as hidden divs (#LairBeastStep1..4, shown and hidden by a `hide`
+    // class, walked with proceedForward('2') and so on), so the cave mouth,
+    // the rope, the cavern and the lyre are not four addresses and nothing
+    // here navigates. Which is exactly why a click was the wrong thing to
+    // watch: the first button of the walk is several steps and a timed
+    // minigame short of a prize, and a walk that ends in "I am too scared!!!"
+    // or a missed lyre would have left the row ticked off with nothing
+    // claimed.
     //
-    // The activity is a walk rather than a page: the cave entrance, a rope, a
-    // cavern, then the Beast's mouth, each a button, and clicking the one that
-    // says you are too scared sends you back to Tyrannia with nothing. Past
-    // that comes the lyre - five clicks on a lyre that jumps somewhere else
-    // after each one, on a clock, and missing it forfeits the day's prize.
-    // Everyone gets one retry (automatic with Premium, otherwise for watching
-    // an advert).
+    // On a day already spent, step 3 is the step on screen and it says so:
+    // "You don't dare go back in until the Lyre's magic has time to
+    // recharge", over .lair-beast-timer, whose three spans the page's own
+    // Countdown ticks down every second. That is read instead, which makes
+    // this the second row after Grave Danger that works forwards from what
+    // the site says is still to come.
     //
-    // Which means a click is weak evidence here, and this row knows it: the
-    // first button in the cave marks it, so a walk that ends in a scare or a
-    // missed lyre leaves the row ticked off with no prize claimed. The note
-    // says so and the row's own tick is the correction. A `used` pattern would
-    // be better than any of this, and that is the first thing to add once
-    // somebody has seen what the page says on a second visit.
-    //
-    // The two guesses: the path, which is where Jellyneo's guide links
-    // (/prehistoric/thebeast.phtml) and not a page this script has seen; and
-    // midnight NST, which the guide does not state - it says only "once per
-    // day", and every other item daily on the site turns over at midnight.
+    // And it settles the reset nobody publishes. The page this was read from
+    // showed 9 hours 19 minutes 51 seconds left at 2:40:30 pm NST, which
+    // lands within ten seconds of NST midnight - so the Lair's day is the NST
+    // day like the rest of this section, not twenty-four hours from your
+    // visit. Hence the midnight fallback for step 4, the one state with
+    // nothing left to read: the lyre has just been played, the page will not
+    // reload, and midnight is where the next one is.
     {
       id: "lairbeast",
       name: "Lair of the Beast",
-      // Matched without the .phtml, so the steps of the walk still count if
-      // they turn out to live at their own addresses under the same name.
+      // Matched without the .phtml so a query string or a trailing step of
+      // some future layout still counts; `href` keeps the link exact.
       path: "/prehistoric/thebeast",
       href: "/prehistoric/thebeast.phtml",
       type: "daily",
-      note: "One item a day, once Orion's Epilogue is done and the account is three months old. Marked by the first thing you click in the cave, which is before the lyre \u2014 so if you get scared out or miss the lyre, untick it here. One retry a day, with Premium or an advert.",
-    },
-    { id: "jelly", name: "Giant Jelly", path: "/jelly/jelly.phtml", type: "daily", on: true },
-    { id: "lunar", name: "Lunar Temple", path: "/shenkuu/lunar/", type: "daily" },
-    { id: "neggcave", name: "Mysterious Negg Cave", path: "/shenkuu/neggcave/", type: "daily" },
-    { id: "darkcave", name: "Dark Cave", path: "/magma/darkcave.phtml", type: "daily" },
-    { id: "quarry", name: "Moltara Quarry", path: "/magma/quarry.phtml", type: "daily" },
-    { id: "council", name: "Council Chamber", path: "/altador/council.phtml", type: "daily" },
-    // Both kings leave the throne three times a day and the page shows an
-    // empty one with a sign on it, so Ready was a lie for three hours out of
-    // every twenty-four and a visit in one of them achieved nothing. The hours
-    // are below, and the page's own words are matched as well: between them
-    // the row stands down whether or not you have been to look.
-    //
-    // Hagan's three are agreed on by Jellyneo and SunnyNeo alike. Skarl's
-    // middle one is not: Jellyneo says 12:00-1:00 PM NST (and its quest log
-    // says the Skarl joke quest cannot be done then), SunnyNeo says 1-2PM. The
-    // narrower claim is the one taken, because an hour wrongly called Ready
-    // costs a wasted click that the "back in an hour" line below then catches,
-    // whereas an hour wrongly called shut costs a joke that was there to tell.
-    {
-      id: "wiseking",
-      name: "Wise Old King",
-      path: "/medieval/wiseking.phtml",
-      type: "daily",
-      note: "Once a day. He studies 8\u20139am, 1\u20132pm and 7\u20138pm NST, and the throne is empty through it.",
-      breaks: [[8, 9], [13, 14], [19, 20]],
-      breakWords: "off studying",
-      // SunnyNeo quotes the empty-throne page as "It's time for King Hagan's
-      // daily studying session. He's off reading Brightvale Maps at the
-      // moment. You should try back in an hour or so."
-      notyet: /daily studying session|try back in an hour/i,
+      note: "One item a day, once Orion's Epilogue is done and the account is three months old. Read off the Lair's own recharge clock rather than counted from a click \u2014 the walk is four steps and a timed lyre, so a click proves nothing. Everyone gets one retry, with Premium or by watching an advert.",
+      countdown() {
+        const shown = (el) => !!el && !el.classList.contains("hide");
+        // The clock, when the Lyre is recharging. Taken from the rendered
+        // spans rather than the Countdown.setTime JSON beside them, because
+        // the page's own ticker keeps the spans current and the JSON is only
+        // ever the value at load.
+        const clock = document.querySelector("#LairBeast .lair-beast-timer");
+        if (clock && shown(clock.closest(".lair-beast-step"))) {
+          const num = (id) => Number((document.getElementById(id)?.textContent || "").trim());
+          const [h, m, sec] = ["BeastClockHour", "BeastClockMin", "BeastClockSec"].map(num);
+          const ms = ((h * 60 + m) * 60 + sec) * 1000;
+          // A day's worth at most: this is a clock to the next NST midnight,
+          // so anything longer is a layout change rather than a wait, and
+          // nothing is better than a wrong number.
+          if (Number.isFinite(ms) && ms >= 0 && ms <= 24 * 60 * 60_000) return ms;
+        }
+        // Step 4: the lyre has just been played and the Beast has gone back
+        // to its nest. There is no clock on this step - the day is simply
+        // gone - so the row counts to midnight, which is where the page's own
+        // clock would have been counting anyway.
+        if (shown(document.getElementById("LairBeastStep4"))) return msUntilNstMidnight();
+        // Any other step is the cave in front of you with the day unspent,
+        // and the row should read Ready. Nothing is written here: a visit
+        // that gets as far as the cavern and turns back is not a day used,
+        // and clearing is left to the reading above expiring.
+        return null;
+      },
     },
     {
       id: "grumpyking",
@@ -1408,6 +1410,7 @@
     forgottenshore: "items/toy_dd_rowboat.gif",
     desertedtomb: "items/bd_ger_goldtalisman.gif",
     omelette: "items/om_sausage_pepperoni1.gif",
+    lairbeast: "items/a7f3c9d2.gif",
     jelly: "items/jel_cornupepper_whole.gif",
     lunar: "items/fur_lunar_chart.gif",
     neggcave: "items/negg_ultimate.gif",
@@ -2638,12 +2641,13 @@
     watchForAction(t);
   }
 
-  // 0. The page states how long is left. Only Grave Danger does, and it is
-  //    better evidence than anything below, which all work backwards from
-  //    something you did; this works forwards from what the site says is
-  //    still to come. It is also the only source that fires on a visit
-  //    where you did nothing at all - an adventure already running when you
-  //    arrive is news whether or not this browser started it.
+  // 0. The page states how long is left. Grave Danger and the Lair of the
+  //    Beast both do, and it is better evidence than anything below, which
+  //    all work backwards from something you did; this works forwards from
+  //    what the site says is still to come. It is also the only source that
+  //    fires on a visit where you did nothing at all - an adventure already
+  //    running when you arrive is news whether or not this browser started
+  //    it, and so is a Lyre still recharging.
   function readCountdown(t) {
     if (!t.countdown) return false;
     const read = () => {
