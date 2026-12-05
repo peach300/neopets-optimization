@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.19
+// @version      3.20
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -779,6 +779,47 @@
     },
     { id: "desertedtomb", name: "Deserted Tomb", path: "/worlds/geraptiku/tomb.phtml", type: "daily" },
     { id: "omelette", name: "Giant Omelette", path: "/prehistoric/omelette.phtml", type: "daily", on: true },
+
+    // The newest daily on this list, out of The Void Within in June 2026, and
+    // the one row here written without having read its page. What is below
+    // comes from Jellyneo's guide (?go=lair_of_the_beast, last updated
+    // November 28, 2026) and should be corrected by anyone who captures the
+    // real thing - in particular the two guesses named at the end.
+    //
+    // It is gated twice over: Orion's Epilogue has to be finished and the
+    // account has to be three months old, so this row is off by default like
+    // every other row you have to earn. Turning it on is the only way the
+    // panel can know you have it.
+    //
+    // The activity is a walk rather than a page: the cave entrance, a rope, a
+    // cavern, then the Beast's mouth, each a button, and clicking the one that
+    // says you are too scared sends you back to Tyrannia with nothing. Past
+    // that comes the lyre - five clicks on a lyre that jumps somewhere else
+    // after each one, on a clock, and missing it forfeits the day's prize.
+    // Everyone gets one retry (automatic with Premium, otherwise for watching
+    // an advert).
+    //
+    // Which means a click is weak evidence here, and this row knows it: the
+    // first button in the cave marks it, so a walk that ends in a scare or a
+    // missed lyre leaves the row ticked off with no prize claimed. The note
+    // says so and the row's own tick is the correction. A `used` pattern would
+    // be better than any of this, and that is the first thing to add once
+    // somebody has seen what the page says on a second visit.
+    //
+    // The two guesses: the path, which is where Jellyneo's guide links
+    // (/prehistoric/thebeast.phtml) and not a page this script has seen; and
+    // midnight NST, which the guide does not state - it says only "once per
+    // day", and every other item daily on the site turns over at midnight.
+    {
+      id: "lairbeast",
+      name: "Lair of the Beast",
+      // Matched without the .phtml, so the steps of the walk still count if
+      // they turn out to live at their own addresses under the same name.
+      path: "/prehistoric/thebeast",
+      href: "/prehistoric/thebeast.phtml",
+      type: "daily",
+      note: "One item a day, once Orion's Epilogue is done and the account is three months old. Marked by the first thing you click in the cave, which is before the lyre \u2014 so if you get scared out or miss the lyre, untick it here. One retry a day, with Premium or an advert.",
+    },
     { id: "jelly", name: "Giant Jelly", path: "/jelly/jelly.phtml", type: "daily", on: true },
     { id: "lunar", name: "Lunar Temple", path: "/shenkuu/lunar/", type: "daily" },
     { id: "neggcave", name: "Mysterious Negg Cave", path: "/shenkuu/neggcave/", type: "daily" },
