@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      3.7
+// @version      3.8
 // @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a price on every row, a total for the page, a button that walks the whole SDB and totals it, and a sortable breakdown of every item you own with NP and donation-point values. It reads and prices; it moves nothing.
 // @author       Austin Ryder
 // @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2) - the prices, their wording, and the API this is built on
@@ -424,6 +424,9 @@
     rarityMin: 0,
     rarityMax: 999,
     minValue: 0,
+    // Both ends are "off" at 0, so a ceiling of nothing means no ceiling
+    // rather than a filter that hides the whole box.
+    maxValue: 0,
     hideNc: true,
     hideWorthless: true,
     hidePts: false,
@@ -2410,6 +2413,7 @@
         if (row.rarity < prefs.rarityMin || row.rarity > prefs.rarityMax) return false;
       }
       if (prefs.minValue > 0 && !(row.value >= prefs.minValue)) return false;
+      if (prefs.maxValue > 0 && !(row.value <= prefs.maxValue)) return false;
       return true;
     });
   }
@@ -2638,6 +2642,9 @@
     elControls.appendChild(number("Rarity", "rarityMin"));
     elControls.appendChild(number("to", "rarityMax"));
     elControls.appendChild(number("Min NP", "minValue", "80px"));
+    // Paired with Min NP the way "to" is paired with Rarity, and the same
+    // width, so the two ends of a range line up rather than stepping.
+    elControls.appendChild(number("Max NP", "maxValue", "80px"));
     elControls.appendChild(tick("Hide NC", "hideNc"));
     elControls.appendChild(tick("Hide unpriced", "hideWorthless"));
     elControls.appendChild(tick("Hide donation pts", "hidePts"));
