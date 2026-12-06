@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.22
+// @version      3.23
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -1442,7 +1442,7 @@
     desertedtomb: "items/bd_ger_goldtalisman.gif",
     omelette: "items/om_sausage_pepperoni1.gif",
     lairbeast: "items/a7f3c9d2.gif",
-    jelly: "items/jel_cornupepper_whole.gif",
+    jelly: "items/jel_lemon_whole.gif",
     lunar: "items/fur_lunar_chart.gif",
     neggcave: "items/negg_ultimate.gif",
     darkcave: "items/mmat_moltite.gif",
