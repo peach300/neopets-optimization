@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.21
+// @version      3.22
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -852,6 +852,37 @@
         // and clearing is left to the reading above expiring.
         return null;
       },
+    },
+    { id: "jelly", name: "Giant Jelly", path: "/jelly/jelly.phtml", type: "daily", on: true },
+    { id: "lunar", name: "Lunar Temple", path: "/shenkuu/lunar/", type: "daily" },
+    { id: "neggcave", name: "Mysterious Negg Cave", path: "/shenkuu/neggcave/", type: "daily" },
+    { id: "darkcave", name: "Dark Cave", path: "/magma/darkcave.phtml", type: "daily" },
+    { id: "quarry", name: "Moltara Quarry", path: "/magma/quarry.phtml", type: "daily" },
+    { id: "council", name: "Council Chamber", path: "/altador/council.phtml", type: "daily" },
+    // Both kings leave the throne three times a day and the page shows an
+    // empty one with a sign on it, so Ready was a lie for three hours out of
+    // every twenty-four and a visit in one of them achieved nothing. The hours
+    // are below, and the page's own words are matched as well: between them
+    // the row stands down whether or not you have been to look.
+    //
+    // Hagan's three are agreed on by Jellyneo and SunnyNeo alike. Skarl's
+    // middle one is not: Jellyneo says 12:00-1:00 PM NST (and its quest log
+    // says the Skarl joke quest cannot be done then), SunnyNeo says 1-2PM. The
+    // narrower claim is the one taken, because an hour wrongly called Ready
+    // costs a wasted click that the "back in an hour" line below then catches,
+    // whereas an hour wrongly called shut costs a joke that was there to tell.
+    {
+      id: "wiseking",
+      name: "Wise Old King",
+      path: "/medieval/wiseking.phtml",
+      type: "daily",
+      note: "Once a day. He studies 8\u20139am, 1\u20132pm and 7\u20138pm NST, and the throne is empty through it.",
+      breaks: [[8, 9], [13, 14], [19, 20]],
+      breakWords: "off studying",
+      // SunnyNeo quotes the empty-throne page as "It's time for King Hagan's
+      // daily studying session. He's off reading Brightvale Maps at the
+      // moment. You should try back in an hour or so."
+      notyet: /daily studying session|try back in an hour/i,
     },
     {
       id: "grumpyking",
