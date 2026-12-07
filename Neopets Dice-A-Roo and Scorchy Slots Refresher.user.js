@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Dice-A-Roo and Scorchy Slots Refresher
 // @namespace    local-advisor-fork
-// @version      3.3
+// @version      3.4
 // @description  Plays Dice-A-Roo or Scorchy Slots for the pet-boredom mechanic, in rounds of a few plays as real page loads, and stops itself the moment an answer says the pet is bored. It submits the game's own form, so Dice-A-Roo costs 5 NP a game and its rolls are free, and Scorchy Slots costs 5 NP a spin; SUBMIT_TO_PLAY false stops it acting.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/games/dicearoo.phtml*
@@ -266,9 +266,37 @@
 //
 // BORED_PATTERNS is led by the captured line. Note its shape - no apostrophe in
 // "Im", and "SO" with a single o, which an earlier guess requiring "soo" would
-// have missed. The list is deliberately broader than that one line, because
-// Scorchy Slots' wording for this has never been seen; if a slots run runs the
-// clock out without ending, read the page and add its wording here.
+// have missed. The list is still broader than that one line, because Scorchy
+// Slots' wording for this has never been seen; if a slots run ends without
+// reaching the line, read the page and add its wording here. But every pattern
+// on it now has to name the playing, for the reason below.
+//
+// WHAT A RANDOM EVENT COST
+//
+// A Dice-A-Roo run reported itself finished while the pet was not bored of
+// Dice-A-Roo at all. What the page said was a random event:
+//
+//     You don't play with me enough. I'm bored!
+//
+// which /\bbored\b/i matched, and that pattern was on BORED_PATTERNS as a
+// catch-all for a wording nobody had captured. So the run ended, the panel
+// greyed to Done, and the count reset - the one thing a finished run does that
+// a fault does not - throwing away however many hundred plays it had put in.
+//
+// Two things were wrong, and both are fixed.
+//
+// The catch-all went. A single word is not a wording: the captured line says
+// "so bored OF Dice-A-Roo", and it is the "of something" that makes it a
+// statement about this game rather than a mood. "had enough" and "fed up" went
+// with it as the same mistake waiting to happen. What is left either names the
+// game or names the playing.
+//
+// And a random event now vetoes the boredom check outright, whatever it says.
+// A random event is the site talking over the game, and the pet it puts words
+// in the mouth of can say anything; "random event" was already on
+// HALT_PATTERNS, so the page was always going to be caught - it was only
+// caught as the wrong thing, because the boredom check runs first and won. The
+// veto makes it a fault instead, which resumes and keeps the count.
 //
 // Both wording lists are checked on every load, so a pattern the page's own
 // text happens to contain would end every run on load one - and a
@@ -348,6 +376,13 @@
 
 (function () {
   "use strict";
+
+  // A random event, which is the site talking over the game rather than the
+  // game answering. Named here because two places need the same regex: the
+  // halt list, which stops the run on one, and the boredom check, which has to
+  // refuse to read a pet's speech bubble as the end of the run. See WHAT A
+  // RANDOM EVENT COST above.
+  const RANDOM_EVENT = /\brandom event\b/i;
 
   const CONFIG = {
     // Each play is a form submit, which is what actually starts a game and
@@ -500,12 +535,14 @@
       // in case it varies, and the pronoun optional for a third-person
       // rendering ("... is so bored of ...").
       /(?:\bi'?m\s+|\bis\s+)?so+\s+bored\s+of\b/i,
-      /\bbored\b/i,
       // The line that goes with it, as a second reading of the same page.
       /let'?s play something else/i,
+      // Still guesses, for Scorchy Slots' uncaptured wording, but each one
+      // names the playing rather than a mood. "bored" on its own used to be
+      // here and is the reason this list is shorter than it was; "had enough"
+      // and "fed up" went with it, as the same kind of phrase a pet or the
+      // site could say about anything at all.
       /\btired of (?:playing|this|that|it)\b/i,
-      /\bhad enough\b/i,
-      /\bfed up\b/i,
       /\bdoes ?n[o']?t want to play\b/i,
       /\bwon'?t play (?:any ?more|again)\b/i,
     ],
@@ -530,7 +567,7 @@
     // Other wordings worth stopping for, which are faults rather than a finished
     // run. Same always-checked treatment as the boredom list.
     HALT_PATTERNS: [
-      /\brandom event\b/i,
+      RANDOM_EVENT,
       // The site's red "Oops" page, which is what a reload of the *play* page
       // gets you: "You have been directed to this page from the wrong place!"
       // It has no "Lets Play" button, so the gate above already stands the
@@ -836,6 +873,12 @@
   // it is the run's goal, and because it is worth recording when it happened.
   function checkBored(text) {
     if (text == null) text = contentText();
+    // A random event is the site interrupting, not the game answering, and
+    // what it prints is a pet speaking - which can be about anything,
+    // boredom included. So nothing on such a page counts as the boredom
+    // line, and the halt list below picks the page up instead, which is the
+    // right outcome: a fault that resumes, not a run reported finished.
+    if (RANDOM_EVENT.test(text)) return null;
     for (const re of CONFIG.BORED_PATTERNS) {
       const m = text.match(re);
       if (m) return `page says "${m[0]}"`;

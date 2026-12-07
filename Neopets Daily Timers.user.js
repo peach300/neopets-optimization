@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.23
+// @version      3.24
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -306,10 +306,25 @@
   // captured off a real bored page: "Im SO BORED of Dice-A-Roo... let's play
   // something else!" - no apostrophe, and "SO" with a single o, which an
   // earlier guess at this got wrong. The vowel is left stretchable and the
-  // pronoun optional in case the rendering varies, and the bare word is
-  // there because Scorchy Slots' own wording has never been captured.
+  // pronoun optional in case the rendering varies.
+  //
+  // The bare word "bored" used to be an alternative here, as a catch-all for
+  // Scorchy Slots' uncaptured wording, and it had to go: a random event on the
+  // Dice-A-Roo page reads "You don't play with me enough. I'm bored!", which
+  // is a pet complaining about your attention generally and not a word about
+  // this game. It ticked a run off in the refresher and would have ticked this
+  // row off too. What makes the captured line a statement about Dice-A-Roo is
+  // the "of" - so that is what is required, and the Slots row waits for a
+  // capture rather than guessing.
+  //
+  // The refresher additionally refuses to read a random-event page at all,
+  // since a run wrongly called finished there resets its play count. That is
+  // not needed here: requiring the "of" is already enough to leave the pet's
+  // speech bubble alone, and a blanket veto would be the wrong shape for a
+  // row that could be ticked off by a genuine line on a page a random event
+  // happened to land on too.
   const BORED_RE =
-    /(?:\bi'?m\s+|\bis\s+)?so+\s+bored\s+of\b|\bbored\b|let'?s play something else/i;
+    /(?:\bi'?m\s+|\bis\s+)?so+\s+bored\s+of\b|let'?s play something else/i;
 
   const MIN = 1;
   const HOUR = 60;
