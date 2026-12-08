@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Daily Timers
 // @namespace    local-advisor-fork
-// @version      3.24
+// @version      3.25
 // @description  One panel on every Neopets page with a live countdown for each timed activity you turn on — cooldowns, midnight-NST dailies and fixed NST windows — with alerts when one comes up and a settings page to pick which to track. Display only: it never clicks, submits or plays for you.
 // @author       Austin Ryder
 // @match        *://www.neopets.com/*
@@ -49,7 +49,15 @@
 //              page or by the tick in the panel.
 //   window   — open during fixed NST hours: the Snowager's three one-hour
 //              slots, Deadly Dice between midnight and 1am. The row counts
-//              down to the next opening, or says how long the window has left.
+//              down to the next opening, or says Ready while the window is
+//              open, with how long it has left in the tooltip.
+//
+//              `perWindow` splits that in two. Deadly Dice is one thing you
+//              can do while the window is open; the Snowager is three tries,
+//              one per window, so once you have been the row has to skip the
+//              rest of the hour and count to the next window instead. That is
+//              the only window row a visit means anything to, and so the only
+//              one with detection armed and a ✓ to correct it with.
 //
 // HOW A VISIT IS DETECTED, AND HOW MUCH TO TRUST IT
 //
@@ -247,6 +255,11 @@
   //   type: "interval" → `mins` is the cooldown
   //         "daily"    → resets at midnight NST
   //         "window"   → `windows` are [startHour, endHour) in NST
+  //   perWindow: a window row where each window is its own try, so a visit
+  //       inside one stands the row down until the next window opens rather
+  //       than for the rest of this one. Only the Snowager. It is also what
+  //       arms detection on a window row at all - without it a window row is
+  //       pure arithmetic and there is nothing a visit could tell it.
   //   used / refused: result-text patterns, for the few pages that state the
   //         outcome plainly. Without them a row is detected from your click.
   //   on: on by default, before you touch the settings (the Default button
@@ -1373,12 +1386,33 @@
       },
     },
 
+    // Three one-hour windows, and - unlike every other window row here -
+    // three separate tries rather than one thing that is available during
+    // them. One prize per window, so a row that stays Ready for the rest of
+    // the hour after you have been is telling you to go back for a second
+    // helping that is not there. `perWindow` is that difference: a visit
+    // spends the window it happened in and the clock skips to the next one,
+    // which is 14:00 or 22:00 or tomorrow's 06:00 rather than the top of the
+    // hour you are standing in.
+    //
+    // What counts as the visit is the generic watcher - the page's own
+    // request, a form, or a click on one of its own links - because the
+    // approach link's shape has never been captured off the real page, and a
+    // guessed `action` pattern that matches nothing is worse than no pattern
+    // at all. If a visit turns out not to register, the ✓ on the row is the
+    // escape hatch, and the shape of that link is the thing to capture.
+    //
+    // Outside a window nothing on that page is a try: the Snowager is awake
+    // and all you get is the blast, which costs you nothing but your pets'
+    // health. insideWindow() is what keeps a mauling from reading as a prize.
     {
       id: "snowager",
       name: "Snowager",
       path: "/winter/snowager.phtml",
       type: "window",
       windows: [[6, 7], [14, 15], [22, 23]],
+      perWindow: true,
+      note: "Asleep 6\u20137am, 2\u20133pm and 10\u201311pm NST, and one prize per window \u2014 so a visit stands the row down until the next window rather than for the rest of the hour.",
       on: true,
     },
     {
@@ -1592,8 +1626,9 @@
   function markDone(id, src = "manual", why = "") {
     const t = BY_ID.get(id);
     if (!t) return;
-    // A plain window row has nothing to record; one with a cooldown does.
-    if (t.type === "window" && !t.cooldownMins) return;
+    // A plain window row has nothing to record; one with a cooldown or its
+    // own per-window try does.
+    if (t.type === "window" && !t.cooldownMins && !t.perWindow) return;
     const states = readStates();
     const prev = liveTimer(id);
     if (t.type !== "allowance" && prev) {
@@ -2242,11 +2277,38 @@
         };
   }
 
+  // How long until the next window starts, never counting one that is open
+  // now: that is the wait a row which has already been used this window is
+  // actually waiting out. The open window's own start is in the past, so it
+  // rolls round to tomorrow and loses to every other window on the list.
+  function nextWindowMs(windows) {
+    const now = nstSecondsIntoDay();
+    let best = Infinity;
+    for (const [from] of windows) {
+      const a = from * 3600;
+      best = Math.min(best, a > now ? a - now : 86400 - now + a);
+    }
+    return best * 1000;
+  }
+
   function windowRowState(t) {
+    // A try already spent in the window that is open now. The clock has to
+    // skip that window rather than count out the rest of it - the row is not
+    // coming back when this hour ends, it is coming back when the next one
+    // starts.
+    const spent = t.perWindow && liveTimer(t.id);
+    if (spent) {
+      return {
+        ready: false,
+        ms: nextWindowMs(t.windows),
+        label: "already been this window \u2014 until the next one",
+        kind: "window",
+      };
+    }
     const w = windowStatus(t.windows);
     return w.open
-      ? { ready: true, ms: w.ms, label: `open for ${formatShort(w.ms)}`, kind: "window" }
-      : { ready: false, ms: w.ms, label: "until it opens", kind: "window" };
+      ? { ready: true, ms: w.ms, label: `ready for ${formatShort(w.ms)}`, kind: "window" }
+      : { ready: false, ms: w.ms, label: "until the next window", kind: "window" };
   }
 
   function intervalRowState(t) {
@@ -2644,6 +2706,10 @@
   // the moment of the attempt, not at page load: the window may be set (or
   // may open) while the page sits there.
   function insideWindow(t) {
+    // A per-window row is only spending a try if there is a window open to
+    // spend it in. Outside one the page is shut and nothing you do there
+    // counts, which is the same reason the hourly test below exists.
+    if (t.perWindow) return windowStatus(t.windows).open;
     if (!t.hourly) return true;
     const minute = todaysWindow(t);
     if (minute === null || minute === "none") return false;
@@ -2651,7 +2717,19 @@
   }
 
   function markInWindow(t, src) {
-    if (insideWindow(t)) markDone(t.id, src);
+    if (!insideWindow(t)) return;
+    // A per-window row stands down for the rest of the window it was used
+    // in, and not for a cooldown: the Snowager's three hours are three
+    // separate tries, so what a visit spends is the one you are in. The end
+    // time is therefore read off the window rather than added to the clock,
+    // which is what markUntil is for.
+    if (t.perWindow) {
+      const w = windowStatus(t.windows);
+      if (!w.open) return;
+      markUntil(t.id, Date.now() + w.ms, src, "already been this window");
+      return;
+    }
+    markDone(t.id, src);
   }
 
   // How a visit is detected, in order of how good the evidence is.
@@ -2667,7 +2745,7 @@
   // of mutable state (when the control was last clicked) and so stay together
   // in watchForAction.
   function watchForVisit(t) {
-    if (t.type === "window" && !t.cooldownMins) return;
+    if (t.type === "window" && !t.cooldownMins && !t.perWindow) return;
     // A row with business of its own on its own page, before any reading is
     // done: a listener for something the readers below cannot express. The
     // Stock Market needs one, because the only place the number of shares
@@ -3653,6 +3731,11 @@
   }
 
   function markTitle(t, st) {
+    if (t.perWindow) {
+      return st.ready
+        ? "I have been this window \u2014 stand it down until the next one"
+        : "Not been after all \u2014 put it back to ready";
+    }
     if (t.type === "allowance") {
       return st.ready
         ? `Out of tries \u2014 stand this down until ${resetAt(t)}`
@@ -3665,7 +3748,13 @@
 
   function timeText(st) {
     if (st.text) return st.text;
-    if (st.kind === "window" && st.ready) return "Open";
+    // A window row used to read "Open" here, on the grounds that a window
+    // being open is a different fact from a cooldown having run out. It is,
+    // but not a difference worth two words for: every other row says Ready,
+    // the panel's own ready section is called that, and a row that says
+    // something else reads as a different kind of thing rather than as the
+    // same thing with a reason. How long the window stays open is in the
+    // tooltip, which is where the difference actually matters.
     return st.ready ? "Ready" : formatShort(st.ms);
   }
 
@@ -3747,9 +3836,11 @@
     row.appendChild(time);
 
     // Per-row manual control: the escape hatch for every detection guess.
-    // A plain window row is plain clock, so there is nothing to correct.
+    // A plain window row is plain clock, so there is nothing to correct -
+    // but one that records a try per window has a guess to correct like any
+    // other row.
     let mark = null;
-    if (t.type !== "window" || t.cooldownMins) {
+    if (t.type !== "window" || t.cooldownMins || t.perWindow) {
       mark = document.createElement("button");
       mark.className = "nptm-mark";
       mark.type = "button";
