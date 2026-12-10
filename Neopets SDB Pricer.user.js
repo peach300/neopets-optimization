@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      3.8
+// @version      3.9
 // @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a price on every row, a total for the page, a button that walks the whole SDB and totals it, and a sortable breakdown of every item you own with NP and donation-point values. It reads and prices; it moves nothing.
 // @author       Austin Ryder
 // @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2) - the prices, their wording, and the API this is built on
@@ -169,8 +169,19 @@
 //                    total, and which pool it covered.
 //   np_sdb_prefs   - the breakdown's sort, filters and switches.
 //
-// The cross on a breakdown row forgets that item, for the ones you have taken
-// out of the SDB since.
+// np_sdb_items is written to by every page and pruned by one thing only: a
+// scan that walked to the end of an unfiltered SDB, which has by then seen
+// everything in the box and so can say that what it did not see has left.
+// Those items are dropped from the log and the note says how many. A walk of
+// a slice - a category picked, a search typed, a walk that stopped on a cap -
+// proves nothing about what is missing and prunes nothing; it says in the
+// console how many it is keeping and why. The NP/NC tab is the one filter
+// that does not disqualify a walk, because every logged item records its own
+// side of it, so an NP-only walk prunes the NP side and leaves the other
+// alone.
+//
+// The cross on a breakdown row still forgets a single item by hand, for the
+// one you have just taken out and do not want to rescan for.
 //
 // SCOPE, and the ground rule
 //
@@ -1729,11 +1740,142 @@
     return null;
   }
 
+  // Which pool is on screen, for an SDB that serves markup and so has no
+  // captured request to read it off. Same two answers as poolIn and the same
+  // standing: a caption, except that the sweep below needs it to know what a
+  // walk was a census of.
+  function poolOnScreen() {
+    for (const select of document.querySelectorAll(".sdb-filters select, select.sdb-select")) {
+      const said = String(select.value || "").trim().toLowerCase();
+      if (said === "np" || said === "nc") return said.toUpperCase();
+    }
+    const q = new URL(location.href).searchParams;
+    for (const key of POOL_KEYS) {
+      const said = String(q.get(key) || "").trim().toLowerCase();
+      if (said === "np" || said === "nc") return said.toUpperCase();
+    }
+    return "";
+  }
+
+  // Everything narrowing the SDB on screen that is not the pool: a category
+  // picked, a search typed, either of them sitting in the address. A replay
+  // inherits all of it (see readPage), so this is the list of reasons a walk
+  // is a walk of a slice - which matters to the figure as a caveat and to the
+  // sweep below as a veto.
+  //
+  // The pool is left out on purpose and handled separately: it is the one
+  // filter the log can reverse, because every logged item records which side
+  // of it the item is on.
+  // A sort is not a filter: it changes the order of the box, not what is in
+  // it, so a walk made under one still sees everything. Worth recognising
+  // rather than lumping in with the rest, because a sort dropdown mistaken
+  // for a category would veto every sweep there will ever be, and the symptom
+  // would be nothing happening - see the console line in finishWalk.
+  const SORTISH = /\bsort|\border\b|ascend|descend|a\s*-\s*z|z\s*-\s*a|high to low|low to high/i;
+
+  function isSortControl(select) {
+    const named = [
+      select.name || "", select.id || "", select.className || "",
+      select.getAttribute("aria-label") || "",
+    ].join(" ");
+    if (SORTISH.test(named)) return true;
+    const options = [...select.options].map((o) => o.textContent.trim());
+    return options.length > 1 && options.some((text) => SORTISH.test(text));
+  }
+
+  function narrowingFilters() {
+    const out = [];
+    const size = pageSizeSelect();
+    // Every way the SDB's own controls spell "not narrowing anything": an
+    // empty value, a zero, an "All", or the NP/NC tab, which is handled
+    // separately and must not read as a category here. The tab is matched on
+    // its wording as well as its value, since a layout that numbers its
+    // options would otherwise veto every sweep for the sake of a control the
+    // sweep already understands.
+    const POOL_WORDS = /^\s*(np|nc)\b|\b(np|nc) items?\b|neopoints?|neocash/i;
+    const notFiltering = (value, text) =>
+      !value
+      || value === "0"
+      || POOL_WORDS.test(value)
+      || POOL_WORDS.test(text)
+      || /^(all|any|every|none|choose|select|-+)\b/i.test(text);
+    for (const select of document.querySelectorAll(".sdb-filters select, select.sdb-select")) {
+      if (select === size || isSortControl(select)) continue;
+      const value = String(select.value || "").trim();
+      const text = (select.selectedOptions?.[0]?.textContent || "").trim();
+      if (notFiltering(value, text)) continue;
+      out.push(text || value);
+    }
+    for (const input of document.querySelectorAll(
+      '.sdb-filters input[type="text"], .sdb-filters input[type="search"], .sdb-filters input:not([type])'
+    )) {
+      const typed = String(input.value || "").trim();
+      if (typed) out.push(`"${typed}"`);
+    }
+    const q = new URL(location.href).searchParams;
+    for (const key of ["category", "obj_type", "type", "search", "query", "name", "keyword"]) {
+      const value = String(q.get(key) || "").trim();
+      if (notFiltering(value, value)) continue;
+      out.push(`${key}=${value}`);
+    }
+    return [...new Set(out)];
+  }
+
   const nextButton = () => document.querySelector(".sdb-pagination-next");
   const firstPageButton = () =>
     [...document.querySelectorAll(".sdb-pagination-btn")].find(
       (b) => b.textContent.trim() === "1"
     );
+
+  // Items the SDB has stopped having.
+  //
+  // The log is written to and never pruned, so anything taken out of the box -
+  // sold, donated, dropped on the Money Tree, moved to a pet - stayed in the
+  // breakdown and in its total until the cross on its row was pressed. One
+  // cross per item is the wrong price for a walk that already knows: a walk
+  // that ran to the end of the SDB has just seen everything in it, so what it
+  // did not see is not there.
+  //
+  // Two things bound that claim, and both are the difference between pruning
+  // and losing data.
+  //
+  // A walk only knows about what it covered. A replay inherits the filters on
+  // screen, so a walk made with a category picked or a search typed has seen a
+  // slice, and a slice cannot say an item is gone - only that it is not in the
+  // slice. Those walks sweep nothing. The pool is the exception: NP/NC is one
+  // filter the log can reverse, since every item records its side, so an
+  // NP-only walk retires NP items and leaves the NC side exactly as it was.
+  //
+  // And a walk has to have reached the end. `ended` is the walk's own word for
+  // that - the page after the last one, or the SDB serving its last page again
+  // - and a walk that stopped on the page budget, on a page that would not
+  // turn, or on an error has it false. Those are the walks that have seen part
+  // of the SDB without knowing it, which is exactly the walk that would
+  // retire half the box.
+  function unseenIds(seen, pool) {
+    const gone = [];
+    for (const [id, held] of Object.entries(items)) {
+      if (seen.has(id)) continue;
+      if (pool === "NP" && held.nc) continue;
+      if (pool === "NC" && !held.nc) continue;
+      gone.push(id);
+    }
+    return gone;
+  }
+
+  function retireUnseen(seen, pool) {
+    const gone = unseenIds(seen, pool);
+    if (!gone.length) return gone;
+    // Named in the console rather than only counted. A figure that drops by
+    // 400,000 NP wants a list of what left it, and the names are the one
+    // thing the log keeps that the id does not say.
+    console.info(
+      `${TAG} scan: ${gone.length} item${gone.length === 1 ? "" : "s"} no longer in the SDB`
+      + ` \u2014 ${gone.map((id) => items[id]?.name || id).join(", ")}`
+    );
+    forgetItems(gone);
+    return gone;
+  }
 
   // Both halves of a scan end the same way, so they end in one place.
   function finishWalk(token, out) {
@@ -1775,10 +1917,43 @@
         "warn"
       );
     } else {
+      // What this walk was a census of, which decides whether it can retire
+      // anything. Read now rather than at the start: these are the controls
+      // on screen, and the walk did not change them.
+      const pool = feed?.pool || poolOnScreen();
+      const narrowed = narrowingFilters();
+      // A census of the SDB, or of one pool of it: the only kind of walk that
+      // can say an item has left.
+      const census = !!(ended && seen.size && !narrowed.length);
+      const gone = census ? retireUnseen(seen, pool) : [];
+      // Why nothing was swept, where something could have been. The whole
+      // point of the sweep is not having to prune by hand, so a sweep that
+      // quietly never runs is the failure worth being able to diagnose from a
+      // console line rather than from a figure that stays wrong.
+      const strays = census ? [] : unseenIds(seen, pool);
+      if (strays.length) {
+        console.info(
+          `${TAG} scan: ${strays.length} logged item${strays.length === 1 ? "" : "s"} were not`
+          + ` seen, and are kept because this walk was not a census of the box \u2014 `
+          + (narrowed.length
+            ? `it was filtered to ${narrowed.join(", ")}`
+            : "it did not reach the end of the SDB")
+        );
+      }
+
       const caveats = [];
-      if (feed?.pool) caveats.push(`${feed.pool} only`);
+      if (pool) caveats.push(`${pool} only`);
+      if (narrowed.length) caveats.push(`filtered to ${narrowed.join(", ")}`);
+      if (strays.length) {
+        caveats.push(`${intl.format(strays.length)} not seen, kept`);
+      }
       if (guessed) caveats.push("quantities read off the markup");
       if (unpriced) caveats.push(`${intl.format(unpriced)} with no price`);
+      // Said in the note and not only in the console: a total that has just
+      // dropped should say why on the face of the panel.
+      if (gone.length) {
+        caveats.push(`${intl.format(gone.length)} no longer there, dropped`);
+      }
       setNote(
         `${pages} page${pages === 1 ? "" : "s"}, ${intl.format(seen.size)} items`
         + (caveats.length ? ` (${caveats.join(", ")})` : ""),
@@ -1791,7 +1966,7 @@
       // for days.
       if (ended && pricedAll && seen.size) {
         writeJSON(SCAN_KEY, {
-          at: Date.now(), pages, items: seen.size, total, guessed, pool: feed?.pool || "",
+          at: Date.now(), pages, items: seen.size, total, guessed, pool,
         });
       }
       console.info(`${TAG} walked ${pages} pages, ${seen.size} items, ${intl.format(total)} NP`);
