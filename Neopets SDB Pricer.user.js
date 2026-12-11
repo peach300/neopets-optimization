@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      3.9
+// @version      3.10
 // @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a price on every row, a total for the page, a button that walks the whole SDB and totals it, and a sortable breakdown of every item you own with NP and donation-point values. It reads and prices; it moves nothing.
 // @author       Austin Ryder
 // @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2) - the prices, their wording, and the API this is built on
@@ -1773,6 +1773,39 @@
   // would be nothing happening - see the console line in finishWalk.
   const SORTISH = /\bsort|\border\b|ascend|descend|a\s*-\s*z|z\s*-\s*a|high to low|low to high/i;
 
+  // The SDB's "remove as" picker, which lives in the filter row and is not a
+  // filter: it says where a removed item goes, not what the list shows. Its
+  // options are Inventory, Shop, Gallery and the rest, which look exactly
+  // like categories and are nothing of the kind. A real scan of a whole SDB -
+  // 22 pages, 3,167 items, walked to the last page - reported itself
+  // "filtered to Inventory" and swept none of the 24 items that had left.
+  // These are the class names this script's own stylesheet already knows it
+  // by, since it restyles them.
+  const NOT_A_FILTER = ".sdb-as-native, .sdb-as-trigger, [class*='sdb-as-']";
+
+  // What a filter looks like from the outside, used as a positive test rather
+  // than as another thing to exclude. A filter has to offer not filtering, so
+  // it has an "All" in it; a destination picker has no such option, and
+  // neither has anything else that is not a filter. That, or a name that says
+  // what it is outright.
+  //
+  // The direction matters: a control this cannot recognise is left out of the
+  // list rather than treated as a filter. Vetoing a sweep is how the box goes
+  // back to being pruned by hand, which is the thing the sweep exists to stop,
+  // and a wrongly swept log is refilled by the next scan, since the log is a
+  // copy of the box and the box is the original.
+  const FILTERISH = /categor|filter|search|query|keyword|rarity/i;
+  const ALL_OPTION = /^\s*(all|any|every|everything)\b|^\s*[-\u2013\u2014]+\s*$/i;
+
+  function looksLikeFilter(select) {
+    const named = [
+      select.name || "", select.id || "", select.className || "",
+      select.getAttribute("aria-label") || "",
+    ].join(" ");
+    if (FILTERISH.test(named)) return true;
+    return [...select.options].some((o) => ALL_OPTION.test(o.textContent.trim()));
+  }
+
   function isSortControl(select) {
     const named = [
       select.name || "", select.id || "", select.className || "",
@@ -1801,13 +1834,19 @@
       || /^(all|any|every|none|choose|select|-+)\b/i.test(text);
     for (const select of document.querySelectorAll(".sdb-filters select, select.sdb-select")) {
       if (select === size || isSortControl(select)) continue;
+      if (select.matches(NOT_A_FILTER) || select.closest(NOT_A_FILTER)) continue;
+      if (!looksLikeFilter(select)) continue;
       const value = String(select.value || "").trim();
       const text = (select.selectedOptions?.[0]?.textContent || "").trim();
       if (notFiltering(value, text)) continue;
       out.push(text || value);
     }
+    // The SDB's search box by its own class, which is what the stylesheet
+    // above restyles it by, plus any other text box in the filter row. The
+    // quantity inputs are in the table rather than the filter row, so they
+    // are not in scope here.
     for (const input of document.querySelectorAll(
-      '.sdb-filters input[type="text"], .sdb-filters input[type="search"], .sdb-filters input:not([type])'
+      '.sdb-search-input, .sdb-filters input[type="text"], .sdb-filters input[type="search"]'
     )) {
       const typed = String(input.value || "").trim();
       if (typed) out.push(`"${typed}"`);
