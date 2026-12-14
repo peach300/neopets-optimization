@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets SDB Pricer
 // @namespace    local-advisor-fork
-// @version      3.10
+// @version      3.11
 // @description  Prices your Safety Deposit Box from itemdb and restyles its table in the site's own fonts: a price on every row, a total for the page, a button that walks the whole SDB and totals it, and a sortable breakdown of every item you own with NP and donation-point values. It reads and prices; it moves nothing.
 // @author       Austin Ryder
 // @contributor  Safety Deposit Box Pricer by itemdb (itemdb.com.br, v2.1.2) - the prices, their wording, and the API this is built on
@@ -494,8 +494,11 @@
 
   // The useful half of itemdb's own error table, which is the half that says
   // what to do about it. Theirs arrives by @require; this is the same mapping
-  // written out, minus the troubleshooting link, which is on itemdb's site and
-  // about itemdb's script rather than about this one.
+  // written out. The troubleshooting page is theirs and is about their script
+  // rather than this one, but a 401 is the one answer where the reader has
+  // somewhere to go, so the address stays in the wording - and writeNoteText
+  // below turns it into a link on the way to the screen, since an address you
+  // have to retype is barely an address at all.
   const API_SAYS = {
     0: "Could not reach itemdb. Check the connection and try again.",
     400: "itemdb refused the request as malformed.",
@@ -600,6 +603,41 @@
     if (cls) node.className = cls;
     if (text != null) node.textContent = text;
     return node;
+  }
+
+  // A note is a one-line string, written by a dozen call sites and read by
+  // two of them - the bar's note and the red banner over the table. So the
+  // link is made out of the text rather than threaded through every one of
+  // those sites as a second argument: anything in a note naming a page on
+  // itemdb is written out as a link to it.
+  //
+  // Bounded to their host deliberately. Some of these strings carry wording
+  // from itemdb's own answer, and a linkifier that took any URL would let a
+  // third party's text put a link of its choosing on a Neopets page. The host
+  // is fixed here and only the path comes from the string, which is the same
+  // trust this script already extends to every price cell's item link.
+  //
+  // The closing bracket and the full stop are kept out of the address: a
+  // sentence ending "see itemdb.com.br/tools/troubleshooting." links the path
+  // and leaves the stop as text, which is the difference between a link that
+  // works and a 404.
+  const URL_IN_TEXT = /\b(?:https?:\/\/)?itemdb\.com\.br(?:\/[^\s,;)]*[^\s,;).])?/gi;
+
+  function writeNoteText(target, text) {
+    const said = String(text || "");
+    target.textContent = "";
+    let at = 0;
+    for (const match of said.matchAll(URL_IN_TEXT)) {
+      if (match.index > at) {
+        target.appendChild(document.createTextNode(said.slice(at, match.index)));
+      }
+      const shown = match[0];
+      target.appendChild(
+        link(/^https?:/i.test(shown) ? shown : `https://${shown}`, shown)
+      );
+      at = match.index + shown.length;
+    }
+    if (at < said.length) target.appendChild(document.createTextNode(said.slice(at)));
   }
 
   function link(href, text) {
@@ -731,7 +769,9 @@
     const note = el("div", "idb-error");
     note.id = "npsdb-error";
     note.appendChild(el("strong", null, "SDB Pricer"));
-    note.appendChild(el("div", null, message));
+    const line = el("div");
+    writeNoteText(line, message);
+    note.appendChild(line);
     const bar = document.querySelector(SEL.bar) || document.querySelector(SEL.table);
     if (bar?.parentNode) bar.parentNode.insertBefore(note, bar);
     else (document.body || document.documentElement).appendChild(note);
@@ -880,6 +920,16 @@
     .idb-sub .idb-link { color: #4a5a6a !important; }
     #npsdb-total { font: 12px/1.4 ${MUSEO} !important; color: #1b4f85 !important; }
     #npsdb-total .idb-figure { color: #1b4f85 !important; }
+    /* .idb-link is styled per place it appears rather than once, since a link
+       in a price cell and a link in a red warning want different colours. In
+       both of these it takes the colour of the text around it and earns its
+       underline, which is the only thing left saying it is a link. */
+    .idb-error .idb-link {
+      color: inherit !important; text-decoration: underline !important;
+    }
+    #npsdb-note .idb-link {
+      color: inherit !important; text-decoration: underline !important;
+    }
     .idb-error {
       margin: 10px auto !important; padding: 6px 10px !important;
       max-width: 520px !important; text-align: center !important;
@@ -1292,7 +1342,7 @@
 
   function setNote(text, kind) {
     if (!bar) build();
-    elNote.textContent = text || "";
+    writeNoteText(elNote, text);
     elNote.hidden = !text;
     bar.dataset.kind = kind || "info";
   }
