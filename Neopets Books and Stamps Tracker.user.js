@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         # Neopets Books and Stamps Tracker
 // @namespace    local-advisor-fork
-// @version      1.4
+// @version      1.5
 // @description  Remembers which books each pet has read and what is in your stamp album and TCG album, and marks items wherever they are listed - inventory, Safety Deposit Box, shops, user shops, the Trading Post, auctions and galleries: a small tick for done, a book icon for a book a pet has still to read (half filled when some have read it), stars to pick which pets count, a stamp icon for an album item you have not collected, a card icon for a trading card missing from your TCG album. Takes already-read books out of the "Read to" choices. Display only.
 // @author       Austin Ryder
 // @contributor  Neopets Read Books Tracker by darknstormy (Greasy Fork 504166, v1.2, MIT) - the reading log, and pruning the Read choices on the inventory and home pages
@@ -131,6 +131,13 @@
 // have not opened since, is not known. "Every pet" means every pet in the
 // pet tabs along the top of the books page, so a book stays grey until each
 // pet's page has been opened once; the tooltip names the pets not checked.
+//
+// The books page's address is not trusted for the pet's name. It was until
+// 1.5, and a link with a made-up pet_name= added that name as a pet, which
+// then counted towards "every pet". A name now has to be one of the tabs.
+// Saved pets with no tab are listed under the tabs with a Forget button each,
+// rather than dropped automatically: a side account used in the same browser
+// shares this store, and its pets have no tab while you are on the main one.
 //
 // The original stored its log in the manager's GM_ storage. This keeps it in
 // localStorage, since every page involved is on www.neopets.com and that keeps
@@ -299,8 +306,16 @@
     onReady(() => {
       // With no pet_name in the address the page shows the first pet, and
       // says which by marking its tab br-thumb--active.
-      const pet = params.get("pet_name")
-        || thumbName(document.querySelector(".br-carousel a.br-thumb--active"));
+      const tabs = petTabs();
+      const asked = (params.get("pet_name") || "").trim();
+      let pet = asked || thumbName(document.querySelector(".br-carousel a.br-thumb--active"));
+      // A name from the address must match a tab, and takes the tab's
+      // spelling. The tabs are the only check there is, so if the page has
+      // none, a name not already known is dropped.
+      if (asked) {
+        const known = tabs.length ? tabs : load().pets;
+        pet = known.find((p) => key(p) === key(asked)) || "";
+      }
       // The page was redesigned after the original was written: its
       // "td.content td:nth-child(2)" finds nothing now. Each book is an
       // img.br-card-img with the title as its alt, in both the list and the
@@ -317,10 +332,7 @@
       // The pet tabs across the top list every pet on the account, which is
       // what "every pet" means for the tick. A pet whose page has not been
       // opened yet is known about but not yet "seen".
-      for (const a of document.querySelectorAll(".br-carousel a.br-thumb")) {
-        const name = thumbName(a);
-        if (name && !data.pets.includes(name)) data.pets.push(name);
-      }
+      for (const name of tabs) if (!data.pets.includes(name)) data.pets.push(name);
       if (pet) {
         if (!data.pets.includes(pet)) data.pets.push(pet);
         const tastic = params.get("tab") === "booktastic" || path.startsWith("/moon/");
@@ -334,6 +346,51 @@
   }
 
   const thumbName = (a) => (a?.querySelector(".br-thumb-name")?.textContent || a?.getAttribute("title") || "").trim();
+
+  const petTabs = () => [...document.querySelectorAll(".br-carousel a.br-thumb")].map(thumbName).filter(Boolean);
+
+  // Take a pet out of everything that names it. Its books stay known as
+  // books (kinds), since that is about the item and not the pet.
+  function forgetPet(pet) {
+    const data = load();
+    const others = (list) => list.filter((p) => p !== pet);
+    for (const list of ["pets", "seen", "seenT", "care"]) data[list] = others(data[list]);
+    for (const k of Object.keys(data.books)) {
+      data.books[k] = others(data.books[k]);
+      if (!data.books[k].length) delete data.books[k];
+    }
+    save(data);
+  }
+
+  // Under the tabs: each saved pet that has no tab, with a button to forget
+  // it. Nothing is drawn when every saved pet has one, the usual case.
+  function strayPets(after, repaint) {
+    const tabs = petTabs();
+    const strays = load().pets.filter((p) => !tabs.includes(p));
+    if (!strays.length) return;
+    const line = document.createElement("p");
+    line.className = "nptm-bst-care-note";
+    line.append("Also saved, but not in these tabs:");
+    for (const pet of strays) {
+      const item = document.createElement("span");
+      item.className = "nptm-bst-stray";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "nptm-bst-forget";
+      btn.textContent = "Forget";
+      btn.setAttribute("aria-label", `Forget ${pet}`);
+      btn.addEventListener("click", () => {
+        if (!confirm(`Forget ${pet} and the books saved for it? If it is a real pet, opening its books pages again brings them back.`)) return;
+        forgetPet(pet);
+        item.remove();
+        if (!line.querySelector(".nptm-bst-stray")) line.remove();
+        repaint();
+      });
+      item.append(`${pet} `, btn);
+      line.append(" ", item);
+    }
+    after.after(line);
+  }
 
   // A star on each pet tab: starred pets are the ones the book marks count.
   // Someone raising one pet's intelligence does not want every book marked
@@ -381,6 +438,7 @@
       a.appendChild(btn);
     }
     paint();
+    strayPets(note, paint);
   }
 
   // ---------------------------------------------------------- stamp album
@@ -916,6 +974,12 @@
       .nptm-bst-care-note {
         margin: 4px 0 0 !important; text-align: center !important;
         font-size: 11px !important; color: #4a5a6a !important;
+      }
+      .nptm-bst-stray { white-space: nowrap !important; margin-left: 6px !important; }
+      .nptm-bst-forget {
+        display: inline !important; margin: 0 !important; padding: 0 !important;
+        border: 0 !important; background: none !important; cursor: pointer !important;
+        font: inherit !important; color: #2367B5 !important; text-decoration: underline !important;
       }
       .${MARK_CLASS}--some, .${MARK_CLASS}--maybe { color: #7b8aa0 !important; opacity: 0.8 !important; }
     `;
