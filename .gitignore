@@ -10,3 +10,7 @@
 !LICENSE
 !README.md
 !*.user.js
+
+# The Math's Nightmare trainer: a standalone page, no account data in it.
+!maths-nightmare-trainer/
+!maths-nightmare-trainer/index.html
